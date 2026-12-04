@@ -1,10 +1,13 @@
 import type { Transfer } from '../types';
+import { t } from '../i18n';
 export const isActiveTransfer = (task: Transfer) =>
   ['queued', 'running', 'cancelling'].includes(task.status);
 export const directionLabel = (task: Transfer) =>
-  ({ upload: '上传', download: '下载', copy: '复制', move: '移动', delete: '删除' })[
-    task.direction
-  ];
+  t(
+    { upload: '上传', download: '下载', copy: '复制', move: '移动', delete: '删除', edit: '修改' }[
+      task.direction
+    ],
+  );
 type Worker = (
   signal: AbortSignal,
   report: (patch: Partial<Transfer>) => void,

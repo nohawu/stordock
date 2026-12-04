@@ -3,12 +3,15 @@ dist/
 release/
 .npm-cache/
 test-results/
+.desktop-smoke/
+/public/pdf-assets/
 playwright-report/
 *.tsbuildinfo
 .env*
 !.env.example
 
 .idea/
+.openidea/
 *.pfx
 *.p12
 *.pem

@@ -1,3 +1,4 @@
+import { t as i18nText } from '../i18n/index';
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Modal } from './Modal';
@@ -9,8 +10,18 @@ export type OperationContext = {
   bucket: string;
   objects: StorageObject[];
   operation: ObjectOperation;
+  destination?: {
+    connectionId: string;
+    bucket: string;
+    prefix: string;
+  };
 };
-const labels = { copy: '复制', move: '移动', rename: '重命名', delete: '删除' };
+const labels = {
+  copy: '复制',
+  move: '移动',
+  rename: '重命名',
+  delete: '删除',
+};
 export function OperationDialog({
   context,
   onClose,
@@ -22,10 +33,14 @@ export function OperationDialog({
 }) {
   const { connectionId, bucket, objects, operation } = context;
   const [target, setTarget] = useState(
-    operation === 'rename' ? objects[0].key.replace(/\/$/, '').split('/').pop()! : '',
+    operation === 'rename'
+      ? objects[0].key.replace(/\/$/, '').split('/').pop()!
+      : context.destination?.prefix || '',
   );
-  const [targetConnection, setTargetConnection] = useState(connectionId);
-  const [targetBucket, setTargetBucket] = useState(bucket);
+  const [targetConnection, setTargetConnection] = useState(
+    context.destination?.connectionId || connectionId,
+  );
+  const [targetBucket, setTargetBucket] = useState(context.destination?.bucket || bucket);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [buckets, setBuckets] = useState<string[]>([]);
   const canMigrate = connectionId !== 'demo-studio' && ['copy', 'move'].includes(operation);
@@ -75,7 +90,10 @@ export function OperationDialog({
               objects,
               operation,
               target: destination,
-              destination: { connectionId: targetConnection, bucket: targetBucket },
+              destination: {
+                connectionId: targetConnection,
+                bucket: targetBucket,
+              },
             })
           : await storage.prepareOperation(connectionId, bucket, objects, operation, destination),
       );
@@ -90,8 +108,8 @@ export function OperationDialog({
   }
   return (
     <Modal
-      title={`${label}对象`}
-      subtitle={`${bucket} · 已选择 ${objects.length} 项`}
+      title={i18nText('{0}对象', [i18nText(label)])}
+      subtitle={i18nText('{0} · 已选择 {1} 项', [bucket, objects.length])}
       onClose={() => !busy && onClose()}
     >
       <form
@@ -104,14 +122,20 @@ export function OperationDialog({
           {objects.slice(0, 5).map((object) => (
             <code key={object.key}>{object.key}</code>
           ))}
-          {objects.length > 5 && <small>另有 {objects.length - 5} 项</small>}
+          {objects.length > 5 && (
+            <small>
+              {i18nText('另有 ')}
+              {objects.length - 5}
+              {i18nText(' 项')}
+            </small>
+          )}
         </div>
         {canMigrate && (
           <>
             <label className="field">
-              目标连接
+              {i18nText('目标连接')}
               <select
-                aria-label="目标连接"
+                aria-label={i18nText('目标连接')}
                 disabled={busy || !!plan}
                 value={targetConnection}
                 onChange={(event) => {
@@ -127,10 +151,10 @@ export function OperationDialog({
               </select>
             </label>
             <label className="field">
-              目标 Bucket
+              {i18nText('目标 Bucket')}
               <input
                 list="migration-buckets"
-                aria-label="目标 Bucket"
+                aria-label={i18nText('目标 Bucket')}
                 required
                 disabled={busy || !!plan}
                 value={targetBucket}
@@ -143,47 +167,56 @@ export function OperationDialog({
               </datalist>
             </label>
             <p className="selection-note">
-              跨连接复制通过本机临时文件中转，可能产生网络流量和临时磁盘占用。全部复制并校验成功后，移动操作才会删除源对象。
+              {i18nText(
+                '跨连接复制通过本机临时文件中转，可能产生网络流量和临时磁盘占用。全部复制并校验成功后，移动操作才会删除源对象。',
+              )}
             </p>
           </>
         )}
         {operation !== 'delete' && (
           <label className="field">
-            {operation === 'rename' ? '新名称' : '目标目录'}
+            {operation === 'rename' ? i18nText('新名称') : i18nText('目标目录')}
             <input
               autoFocus
               disabled={busy || !!plan}
-              aria-label={operation === 'rename' ? '新名称' : '目标目录'}
+              aria-label={operation === 'rename' ? i18nText('新名称') : i18nText('目标目录')}
               value={target}
               onChange={(event) => setTarget(event.target.value)}
-              placeholder="例如 archive/2026/，留空为根目录"
+              placeholder={i18nText('例如 archive/2026/，留空为根目录')}
             />
           </label>
         )}
         {!plan && (
           <p className="selection-note">
-            先统计完整操作范围，再确认执行。复制、移动和重命名遇到同名目标时会停止，不会覆盖。
+            {i18nText(
+              '先统计完整操作范围，再确认执行。复制、移动和重命名遇到同名目标时会停止，不会覆盖。',
+            )}
           </p>
         )}
         {plan && (
           <div className="operation-summary">
             <strong>
-              将{label} {plan.count} 个对象 · {formatBytes(plan.size)}
+              {i18nText('将')}
+              {i18nText(label)} {plan.count}
+              {i18nText(' 个对象 · ')}
+              {formatBytes(plan.size)}
             </strong>
             <p>
               {operation === 'delete'
-                ? '包含所选文件夹内的对象；删除后能否恢复取决于 Bucket 的版本控制设置。'
+                ? i18nText('包含所选文件夹内的对象；删除后能否恢复取决于 Bucket 的版本控制设置。')
                 : operation === 'copy'
-                  ? `复制到 ${targetBucket || bucket}，保留源对象。`
-                  : '先复制，再删除源对象；部分失败或取消时，已复制的目标会保留，请在任务中心检查结果。'}
+                  ? i18nText('复制到 {0}，保留源对象。', [targetBucket || bucket])
+                  : i18nText(
+                      '先复制，再删除源对象；部分失败或取消时，已复制的目标会保留，请在任务中心检查结果。',
+                    )}
             </p>
           </div>
         )}
         {plan && operation === 'delete' && (
           <label className="field">
-            输入「删除」确认
+            {i18nText('输入「删除」确认')}
             <input
-              aria-label="删除确认"
+              aria-label={i18nText('删除确认')}
               value={confirmation}
               onChange={(e) => setConfirmation(e.target.value)}
               disabled={busy}
@@ -193,12 +226,12 @@ export function OperationDialog({
         )}
         {error && (
           <div className="inline-error" role="alert">
-            {error}
+            {i18nText(error)}
           </div>
         )}
         <div className="modal-footer right">
           <button type="button" className="button ghost" disabled={busy} onClick={onClose}>
-            取消
+            {i18nText('取消')}
           </button>
           {plan && (
             <button
@@ -207,7 +240,7 @@ export function OperationDialog({
               disabled={busy}
               onClick={() => setPlan(undefined)}
             >
-              修改范围
+              {i18nText('修改范围')}
             </button>
           )}
           <button
@@ -218,7 +251,11 @@ export function OperationDialog({
             }
           >
             {busy && <Loader2 size={14} className="spin" />}
-            {busy ? '正在处理…' : plan ? `确认${label}` : '统计操作范围'}
+            {busy
+              ? i18nText('正在处理…')
+              : plan
+                ? i18nText('确认{0}', [i18nText(label)])
+                : i18nText('统计操作范围')}
           </button>
         </div>
       </form>

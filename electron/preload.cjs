@@ -2,6 +2,11 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('ossDesk', {
   platform: process.platform,
   feature: (action, input) => ipcRenderer.invoke('feature:invoke', action, input),
+  onFeatureProgress: (listener) => {
+    const handler = (_event, value) => listener(value);
+    ipcRenderer.on('feature:progress', handler);
+    return () => ipcRenderer.removeListener('feature:progress', handler);
+  },
   writeClipboardText: (value) => ipcRenderer.invoke('clipboard:write', value),
   setAppearance: (theme) => ipcRenderer.invoke('window:appearance', theme),
   connections: () => ipcRenderer.invoke('connections:list'),
@@ -22,7 +27,7 @@ contextBridge.exposeInMainWorld('ossDesk', {
     if (filePath) ipcRenderer.send('files:grant', filePath);
     return filePath;
   },
-  upload: (id, bucket, prefix, items, conflict) =>
+  upload: (id, bucket, prefix, items, conflict, defaults) =>
     ipcRenderer.invoke(
       'storage:upload',
       id,
@@ -35,6 +40,7 @@ contextBridge.exposeInMainWorld('ossDesk', {
         directory,
       })),
       conflict,
+      defaults,
     ),
   download: (id, bucket, objects) => ipcRenderer.invoke('storage:download', id, bucket, objects),
   saveDemoDownload: (bucket, key, content) =>

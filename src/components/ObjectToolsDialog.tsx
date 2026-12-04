@@ -1,9 +1,13 @@
+import { t as i18nText } from '../i18n/index';
 import { useEffect, useState } from 'react';
 import { Loader2, Download, RotateCcw } from 'lucide-react';
 import { Modal } from './Modal';
 import { storage } from '../lib/storage';
 import { formatBytes, dateLabel } from '../lib/objects';
 import type { Connection, ObjectInfo, StorageObject } from '../types';
+import { KeyValueEditor } from './KeyValueEditor';
+import { parseKeyValues } from '../lib/keyValues';
+import { storageClassLabel } from '../lib/objects';
 type Version = {
   versionId: string;
   size?: number;
@@ -37,7 +41,23 @@ export function ObjectToolsDialog({
     [confirmation, setConfirmation] = useState(''),
     [days, setDays] = useState(2),
     [tier, setTier] = useState('Standard');
-  const input = { connectionId: connection.id, bucket, key: object.key };
+  const input = {
+    connectionId: connection.id,
+    bucket,
+    key: object.key,
+  };
+  const [aclInfo, setAclInfo] = useState<{
+      acl: string;
+      etag: string;
+      grants?: unknown;
+    }>(),
+    [aclDraft, setAclDraft] = useState('private'),
+    [aclPlan, setAclPlan] = useState<{
+      id: string;
+      before: unknown;
+      after: unknown;
+    }>(),
+    [aclConfirmed, setAclConfirmed] = useState(false);
   async function run(operation: () => Promise<void>) {
     setBusy(true);
     setError('');
@@ -62,10 +82,13 @@ export function ObjectToolsDialog({
     setMetadata(JSON.stringify(value.metadata, null, 2));
   }
   async function loadVersions(more = false) {
-    const result = await storage.feature<{ versions: Version[]; cursor?: Record<string, string> }>(
-      'object:versions',
-      { ...input, cursor: more ? cursor : undefined },
-    );
+    const result = await storage.feature<{
+      versions: Version[];
+      cursor?: Record<string, string>;
+    }>('object:versions', {
+      ...input,
+      cursor: more ? cursor : undefined,
+    });
     setVersions((previous) => (more ? [...previous, ...result.versions] : result.versions));
     setCursor(result.cursor);
   }
@@ -75,6 +98,16 @@ export function ObjectToolsDialog({
       if (tab === 'tags')
         setTagText(JSON.stringify(await storage.feature('object:tags', input), null, 2));
       if (tab === 'versions') await loadVersions();
+      if (tab === 'permissions') {
+        const result = await storage.feature<{
+          acl: string;
+          etag: string;
+        }>('object:acl', input);
+        setAclInfo(result);
+        setAclDraft(result.acl);
+        setAclPlan(undefined);
+        setAclConfirmed(false);
+      }
     });
   }, [tab]);
   const classes =
@@ -91,7 +124,7 @@ export function ObjectToolsDialog({
       : ['Standard', 'IA', 'Archive', 'ColdArchive', 'DeepColdArchive'];
   return (
     <Modal
-      title="管理对象"
+      title={i18nText('管理对象')}
       subtitle={`${bucket}/${object.key}`}
       onClose={() => !busy && onClose()}
       wide
@@ -102,6 +135,7 @@ export function ObjectToolsDialog({
           ['tags', '标签'],
           ['versions', '历史版本'],
           ['archive', '归档解冻'],
+          ...(connection.id !== 'demo-studio' ? [['permissions', '权限']] : []),
         ].map(([value, label]) => (
           <button
             key={value}
@@ -112,7 +146,7 @@ export function ObjectToolsDialog({
               setTab(value);
             }}
           >
-            {label}
+            {i18nText(label)}
           </button>
         ))}
       </div>
@@ -143,35 +177,75 @@ export function ObjectToolsDialog({
                 aria-label={field}
                 value={info[field] || ''}
                 disabled={busy}
-                onChange={(event) => setInfo({ ...info, [field]: event.target.value })}
+                list={
+                  field === 'contentType'
+                    ? 'content-type-presets'
+                    : field === 'cacheControl'
+                      ? 'cache-control-presets'
+                      : undefined
+                }
+                onChange={(event) =>
+                  setInfo({
+                    ...info,
+                    [field]: event.target.value,
+                  })
+                }
               />
             </label>
           ))}
           <label className="field">
-            存储类型
+            {i18nText('存储类型')}
             <select
-              aria-label="存储类型"
+              aria-label={i18nText('存储类型')}
               disabled={busy}
               value={info.storageClass}
-              onChange={(event) => setInfo({ ...info, storageClass: event.target.value })}
+              onChange={(event) =>
+                setInfo({
+                  ...info,
+                  storageClass: event.target.value,
+                })
+              }
             >
               {classes.map((value) => (
-                <option key={value}>{value}</option>
+                <option key={value} value={value}>
+                  {storageClassLabel(value)}
+                </option>
               ))}
             </select>
           </label>
-          <label className="field">
-            自定义元数据（JSON 键值对）
-            <textarea
-              aria-label="自定义元数据"
-              rows={5}
-              disabled={busy}
-              value={metadata}
-              onChange={(event) => setMetadata(event.target.value)}
-            />
-          </label>
+          <datalist id="content-type-presets">
+            {[
+              'application/json; charset=utf-8',
+              'text/plain; charset=utf-8',
+              'text/html; charset=utf-8',
+              'image/png',
+              'image/jpeg',
+              'application/octet-stream',
+            ].map((value) => (
+              <option key={value} value={value} />
+            ))}
+          </datalist>
+          <datalist id="cache-control-presets">
+            {[
+              'public, max-age=31536000, immutable',
+              'no-cache',
+              'no-store',
+              'public, max-age=3600',
+            ].map((value) => (
+              <option key={value} value={value} />
+            ))}
+          </datalist>
+          <KeyValueEditor
+            label="自定义元数据"
+            kind="metadata"
+            value={metadata}
+            onChange={setMetadata}
+            disabled={busy}
+          />
           <p className="selection-note">
-            通过服务端复制修改属性，版本控制桶会产生新版本。保存前校验 ETag；原有对象内容保持不变。
+            {i18nText(
+              '通过服务端复制修改属性，版本控制桶会产生新版本。保存前校验 ETag；原有对象内容保持不变。',
+            )}
           </p>
           <button
             className="button primary"
@@ -180,7 +254,10 @@ export function ObjectToolsDialog({
               void run(async () => {
                 await storage.feature('object:edit', {
                   ...input,
-                  patch: { ...info, metadata: JSON.parse(metadata) },
+                  patch: {
+                    ...info,
+                    metadata: parseKeyValues(metadata, 'metadata'),
+                  },
                 });
                 await loadProperties();
                 onChanged();
@@ -188,37 +265,37 @@ export function ObjectToolsDialog({
               })
             }
           >
-            保存属性
+            {i18nText('保存属性')}
           </button>
         </>
       )}
       {tab === 'tags' && (
         <>
-          <label className="field">
-            对象标签（JSON，最多 10 组）
-            <textarea
-              aria-label="对象标签"
-              rows={7}
-              value={tagText}
-              disabled={busy}
-              onChange={(event) => setTagText(event.target.value)}
-            />
-          </label>
+          <KeyValueEditor
+            label="对象标签"
+            kind="tags"
+            value={tagText}
+            onChange={setTagText}
+            disabled={busy}
+          />
           <p className="selection-note">
-            保存会替换对象标签；空对象清除全部标签。需要服务端标签读取和写入权限。
+            {i18nText('保存会替换对象标签；空对象清除全部标签。需要服务端标签读取和写入权限。')}
           </p>
           <button
             className="button primary"
             disabled={busy}
             onClick={() =>
               void run(async () => {
-                await storage.feature('object:tags', { ...input, values: JSON.parse(tagText) });
+                await storage.feature('object:tags', {
+                  ...input,
+                  values: parseKeyValues(tagText, 'tags'),
+                });
                 setMessage('对象标签已保存');
                 onChanged();
               })
             }
           >
-            保存标签
+            {i18nText('保存标签')}
           </button>
         </>
       )}
@@ -226,15 +303,17 @@ export function ObjectToolsDialog({
         <>
           <div className="version-list">
             {!busy && !versions.length && (
-              <p className="selection-note">没有可显示的历史版本，或该桶未开启版本控制。</p>
+              <p className="selection-note">
+                {i18nText('没有可显示的历史版本，或该桶未开启版本控制。')}
+              </p>
             )}
             {versions.map((version) => (
               <div className="version-row" key={`${version.versionId}/${version.deleted}`}>
                 <code title={version.versionId}>{version.versionId}</code>
                 <small>
                   {dateLabel(version.lastModified)} ·{' '}
-                  {version.deleted ? '删除标记' : formatBytes(version.size || 0)}
-                  {version.isLatest ? ' · 当前版本' : ''}
+                  {version.deleted ? i18nText('删除标记') : formatBytes(version.size || 0)}
+                  {version.isLatest ? i18nText(' · 当前版本') : ''}
                 </small>
                 {!version.deleted && (
                   <div className="feature-actions">
@@ -252,7 +331,7 @@ export function ObjectToolsDialog({
                       }
                     >
                       <Download size={13} />
-                      下载此版本
+                      {i18nText('下载此版本')}
                     </button>
                     <button
                       className="button secondary"
@@ -263,7 +342,7 @@ export function ObjectToolsDialog({
                       }}
                     >
                       <RotateCcw size={13} />
-                      恢复此版本
+                      {i18nText('恢复此版本')}
                     </button>
                   </div>
                 )}
@@ -276,16 +355,20 @@ export function ObjectToolsDialog({
               disabled={busy}
               onClick={() => void run(() => loadVersions(true))}
             >
-              加载更多版本
+              {i18nText('加载更多版本')}
             </button>
           )}
           {selected && (
             <div className="feature-confirm">
-              <p>将版本 {selected.versionId} 复制为当前对象，替换当前内容。历史版本保留。</p>
+              <p>
+                {i18nText('将版本 ')}
+                {selected.versionId}
+                {i18nText(' 复制为当前对象，替换当前内容。历史版本保留。')}
+              </p>
               <label className="field">
-                输入「恢复」确认
+                {i18nText('输入「恢复」确认')}
                 <input
-                  aria-label="恢复确认"
+                  aria-label={i18nText('恢复确认')}
                   value={confirmation}
                   onChange={(event) => setConfirmation(event.target.value)}
                 />
@@ -307,7 +390,7 @@ export function ObjectToolsDialog({
                   })
                 }
               >
-                确认恢复版本
+                {i18nText('确认恢复版本')}
               </button>
             </div>
           )}
@@ -316,13 +399,15 @@ export function ObjectToolsDialog({
       {tab === 'archive' && (
         <>
           <p className="selection-note">
-            当前存储类型：{info?.storageClass || object.storageClass}。解冻状态：
-            {info?.restore || '未返回解冻状态'}。
+            {i18nText('当前存储类型：')}
+            {storageClassLabel(info?.storageClass || object.storageClass)}
+            {i18nText('。解冻状态：')}
+            {info?.restore || i18nText('未返回解冻状态')}。
           </p>
           <label className="field">
-            解冻保留天数
+            {i18nText('解冻保留天数')}
             <input
-              aria-label="解冻保留天数"
+              aria-label={i18nText('解冻保留天数')}
               type="number"
               min={1}
               max={30}
@@ -331,15 +416,17 @@ export function ObjectToolsDialog({
             />
           </label>
           <label className="field">
-            解冻优先级
+            {i18nText('解冻优先级')}
             <select value={tier} onChange={(event) => setTier(event.target.value)}>
-              <option value="Standard">标准</option>
-              <option value="Bulk">批量</option>
-              <option value="Expedited">加急</option>
+              <option value="Standard">{i18nText('标准')}</option>
+              <option value="Bulk">{i18nText('批量')}</option>
+              <option value="Expedited">{i18nText('加急')}</option>
             </select>
           </label>
           <p className="selection-note">
-            解冻会产生服务商相关费用；支持的优先级和完成时间取决于存储类型。提交后可刷新状态。
+            {i18nText(
+              '解冻会产生服务商相关费用；支持的优先级和完成时间取决于存储类型。提交后可刷新状态。',
+            )}
           </p>
           <div className="feature-actions">
             <button
@@ -347,44 +434,156 @@ export function ObjectToolsDialog({
               disabled={busy}
               onClick={() =>
                 void run(async () => {
-                  await storage.feature('object:restore-archive', { ...input, days, tier });
+                  await storage.feature('object:restore-archive', {
+                    ...input,
+                    days,
+                    tier,
+                  });
                   await loadProperties();
                   setMessage('解冻请求已提交，请稍后刷新状态');
                   onChanged();
                 })
               }
             >
-              提交解冻请求
+              {i18nText('提交解冻请求')}
             </button>
             <button
               className="button secondary"
               disabled={busy}
               onClick={() => void run(loadProperties)}
             >
-              刷新状态
+              {i18nText('刷新状态')}
             </button>
           </div>
+        </>
+      )}
+      {tab === 'permissions' && aclInfo && (
+        <>
+          <p className="selection-note">
+            {i18nText('当前权限：')}
+            {aclInfo.acl}
+            {i18nText('。设置会替换当前对象授权；部分 S3 服务已禁用 ACL，会返回明确错误。')}
+          </p>
+          <label className="field">
+            {i18nText('对象 ACL')}
+            <select
+              aria-label={i18nText('对象 ACL')}
+              disabled={busy || !!aclPlan}
+              value={aclDraft}
+              onChange={(event) => setAclDraft(event.target.value)}
+            >
+              {[
+                ...(connection.provider === 'aliyun' ? ['default'] : []),
+                'private',
+                'public-read',
+                'public-read-write',
+              ].map((value) => (
+                <option key={value} value={value}>
+                  {value === 'default'
+                    ? i18nText('继承 Bucket')
+                    : value === 'private'
+                      ? i18nText('私有')
+                      : value === 'public-read'
+                        ? i18nText('公共读')
+                        : i18nText('公共读写')}
+                </option>
+              ))}
+            </select>
+          </label>
+          {aclDraft.startsWith('public') && (
+            <p className="inline-error">
+              {i18nText('公共读会公开对象；公共读写还允许公开写入，请谨慎确认。')}
+            </p>
+          )}
+          {aclPlan ? (
+            <>
+              <pre className="text-preview">
+                {JSON.stringify(
+                  {
+                    before: aclPlan.before,
+                    after: aclPlan.after,
+                  },
+                  null,
+                  2,
+                )}
+              </pre>
+              <label className="remember-field">
+                <input
+                  type="checkbox"
+                  checked={aclConfirmed}
+                  onChange={(event) => setAclConfirmed(event.target.checked)}
+                />
+                {i18nText('确认修改对象权限')}
+              </label>
+              <button
+                className="button secondary"
+                disabled={busy}
+                onClick={() => {
+                  setAclPlan(undefined);
+                  setAclConfirmed(false);
+                }}
+              >
+                {i18nText('返回修改')}
+              </button>
+              <button
+                className="button primary"
+                disabled={busy || !aclConfirmed}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await storage.feature<typeof aclInfo>('object:save-acl', {
+                      planId: aclPlan.id,
+                      confirmation: '修改权限',
+                    });
+                    setAclInfo(result);
+                    setAclPlan(undefined);
+                    onChanged();
+                    setMessage('对象权限已保存');
+                  })
+                }
+              >
+                {i18nText('确认保存权限')}
+              </button>
+            </>
+          ) : (
+            <button
+              className="button primary"
+              disabled={busy || aclDraft === aclInfo.acl}
+              onClick={() =>
+                void run(async () =>
+                  setAclPlan(
+                    await storage.feature('object:prepare-acl', {
+                      ...input,
+                      acl: aclDraft,
+                      etag: aclInfo.etag,
+                    }),
+                  ),
+                )
+              }
+            >
+              {i18nText('预览权限修改')}
+            </button>
+          )}
         </>
       )}
       {busy && (
         <p className="object-info-loading">
           <Loader2 size={14} className="spin" />
-          正在处理…
+          {i18nText('正在处理…')}
         </p>
       )}
       {error && (
         <p className="inline-error" role="alert">
-          {error}
+          {i18nText(error)}
         </p>
       )}
       {message && (
         <p className="inline-success" role="status">
-          {message}
+          {i18nText(message)}
         </p>
       )}
       <div className="modal-footer right">
         <button className="button secondary" disabled={busy} onClick={onClose}>
-          关闭
+          {i18nText('关闭')}
         </button>
       </div>
     </Modal>

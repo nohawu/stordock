@@ -2,6 +2,8 @@
 
 本文档基于 StorDock `v0.2.0` 现有代码基线，面向 **阿里云 OSS** 与 **S3 兼容服务** 的高频桌面使用场景，给出分阶段、可落地的 UI 交互改进与功能扩展技术方案。
 
+实施进度（2026-12-03）：**Phase 0 / v0.3.0**、**Phase 1 / v0.4.0**、**Phase 2 P1 / v0.5.0** 与 **Phase 2 P2 / v0.6.0（不含限速）**已实现。P2 完成同步方案持久化、共享队列并发同步、可选单分片 MD5 比较、HTTP(S)/SOCKS5 与系统代理、自定义 PEM CA、后台批量任务通知和中英文切换。按用户要求取消传输限速；可选镜像删除仍未实现。原有全桶目录／文件搜索保留，生命周期仍只读。使用、权限及限制见 [README](../README.md#060-phase-2-p2同步方案企业网络通知与中英文)。
+
 ---
 
 ## 1. 设计原则与架构约束
@@ -237,12 +239,11 @@
   - 比对策略可选：「大小 + 修改时间（默认，零额外请求）」或「校验 ETag/MD5（单分片对象精确对比）」。
   - 镜像删除模式默认关闭；开启时在差异预览清单中以红色独立区块列出「将删除的文件」，要求用户输入「镜像删除」二次确认，且保留 ETag 前置校验。
 
-### 5.6 企业网络、传输限速、系统通知与国际化（P2）
+### 5.6 企业网络、系统通知与国际化（P2，限速排除）
 
 - **网络代理与自定义 CA**
   - 偏好设置新增「网络设置」：支持系统代理 / 自定义 HTTP(S) / SOCKS5 代理（代理凭据走 `safeStorage` 加密）；支持指定自定义 PEM CA 证书路径（解决企业内网自签名 MinIO/Ceph HTTPS 证书问题，避免粗暴关闭 TLS 校验）。
-- **传输带宽限速**
-  - 在传输流管道（上传分片流 / 下载 `meter` Transform）中引入令牌桶限速器（Token Bucket），在传输中心支持设置上传/下载速度上限（KB/s 或 MB/s，0 表示不限速）。
+- **传输带宽限速：已按用户要求排除**，不新增限速器、设置或 IPC。
 - **系统桌面通知**
   - 批量上传/下载/同步/迁移任务全部结束或发生失败且窗口处于后台时，发送 Electron `Notification`（可在偏好设置关闭）。
 - **国际化（i18n）**
@@ -294,19 +295,23 @@ export type MultipartUploadItem = {
 
 ### 6.2 `feature:invoke` 新增动作清单
 
-| 阶段    | Action 名称                                                                                | 用途                                        |
-| ------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |
-| Phase 0 | `transfers:pause-all` / `transfers:resume-all` / `transfers:retry-failed`                  | 传输中心批量控制                            |
-| Phase 0 | `files:stage-clipboard`                                                                    | 剪贴板图片落地临时文件并授权上传            |
-| Phase 1 | `bucket:create` / `bucket:delete` / `bucket:info`                                          | Bucket 生命周期与概览                       |
-| Phase 1 | `bucket:acl` / `bucket:cors` / `bucket:versioning` / `bucket:lifecycle` / `bucket:referer` | Bucket 配置读取与写入                       |
-| Phase 1 | `bucket:list-uploads` / `bucket:abort-uploads`                                             | 未完成分片查询与清理                        |
-| Phase 1 | `connections:detect-cli` / `connections:import-cli`                                        | 本机 AWS/OSS CLI 配置安全导入               |
-| Phase 1 | `object:preview-range` / `object:preview-url` / `object:thumbnail`                         | 大文件分段预览、音视频/PDF 流式预览、缩略图 |
-| Phase 1 | `object:save-text` / `object:acl` / `object:signed-put-url`                                | 文本在线编辑、对象 ACL、临时上传链接        |
-| Phase 2 | `object:folder-stats` / `object:batch-edit`                                                | 文件夹大小统计、批量属性/存储类型/标签修改  |
-| Phase 2 | `sync:profiles-list` / `sync:profiles-save` / `sync:profiles-delete`                       | 同步方案持久化管理                          |
-| Phase 2 | `settings:network` / `transfers:rate-limit`                                                | 代理/CA 配置与带宽限速                      |
+| 阶段       | Action 名称                                                                                | 用途                                                                         |
+| ---------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Phase 0    | `transfers:pause-all` / `transfers:resume-all` / `transfers:retry-failed`                  | 传输中心批量控制                                                             |
+| Phase 0    | `files:stage-clipboard`                                                                    | 剪贴板图片落地临时文件并授权上传                                             |
+| Phase 1    | `bucket:create` / `bucket:delete` / `bucket:info`                                          | Bucket 生命周期与概览                                                        |
+| Phase 1    | `bucket:acl` / `bucket:cors` / `bucket:versioning` / `bucket:lifecycle` / `bucket:referer` | Bucket 配置读取与写入                                                        |
+| Phase 1    | `bucket:list-uploads` / `bucket:abort-uploads`                                             | 未完成分片查询与清理                                                         |
+| Phase 1    | `connections:detect-cli` / `connections:import-cli`                                        | 本机 AWS/OSS CLI 配置安全导入                                                |
+| Phase 1    | `object:preview-range` / `object:preview-url` / `object:thumbnail`                         | 大文件分段预览、音视频/PDF 流式预览、缩略图                                  |
+| Phase 1    | `object:save-text` / `object:acl` / `object:signed-put-url`                                | 文本在线编辑、对象 ACL、临时上传链接                                         |
+| Phase 1    | `bucket:prepare` / `bucket:execute`                                                        | 桶配置及分片清理的预览、条件检查与执行；原动作可携带匹配的 planId 执行       |
+| Phase 1    | `object:prepare-text` / `object:prepare-acl` / `object:save-acl`                           | 文本及权限修改的两阶段确认                                                   |
+| Phase 1    | `object:signed-url` / `links:open`                                                         | 下载参数签名与受限外部链接打开                                               |
+| Phase 2    | `object:folder-stats` / `object:batch-edit`                                                | 文件夹大小统计、批量属性/存储类型/标签修改                                   |
+| Phase 2 P1 | `object:prepare-batch` / `object:cancel-batch` / `object:cancel-stats` / `object:new-text` | 主进程保存预览、取消任务、条件新建文本；进度通过受限 `feature:progress` 推送 |
+| Phase 2    | `sync:profiles-list` / `sync:profiles-save` / `sync:profiles-delete`                       | 同步方案持久化管理                                                           |
+| Phase 2    | `settings:network`                                                                         | 代理/CA 配置（限速已排除）                                                   |
 
 ---
 
@@ -323,3 +328,4 @@ export type MultipartUploadItem = {
    - **E2E 测试（`npm run test:e2e`）**：覆盖三栏拖拽与折叠、收藏双向切换、KV 编辑器、灯箱预览、同桶多标签、命令面板检索与筛选。
    - **桌面冒烟（`npm run test:desktop`）**：验证真实 Electron IPC、剪贴板上传授权、Bucket/分片管理与同步并发队列。
    - **构建与格式**：`npm run build`、`npm run format:check` 全部通过。
+     | Phase 2 P2 | `sync:pick-root` / `sync:cancel` / `settings:pick-ca` / `settings:preferences` | 目录与证书授权、取消剩余同步、语言及通知开关；进度复用 `feature:progress` |

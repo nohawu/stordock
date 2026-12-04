@@ -9,6 +9,8 @@ const {
   nativeTheme,
   shell,
   clipboard,
+  safeStorage,
+  Notification,
 } = require('electron');
 const path = require('node:path');
 const fsp = require('node:fs/promises');
@@ -24,9 +26,24 @@ const { randomUUID } = require('node:crypto');
 const { CredentialRefresh } = require('./credentials.cjs');
 const { setupFeatures } = require('./features.cjs');
 const { setupUpdates } = require('./updates.cjs');
+const { ClipboardUploads } = require('./clipboard-uploads.cjs');
+const { MediaBridge } = require('./media.cjs');
+const { NetworkSettings } = require('./network.cjs');
+const { SyncProfiles } = require('./sync-profiles.cjs');
+const { BatchNotifications } = require('./notifications.cjs');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'ossdesk', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  {
+    scheme: 'ossdesk-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
 ]);
 if (!app.isPackaged && process.env.OSS_DESK_TEST_DATA)
   app.setPath('userData', process.env.OSS_DESK_TEST_DATA);
@@ -36,7 +53,19 @@ if (profileDirectory && path.isAbsolute(profileDirectory))
 let mainWindow;
 let vault;
 let refresh;
+let network, notifications, syncProfiles;
+const runBatch = (kind, operation) =>
+  notifications
+    ? notifications.run(kind, (progress) =>
+        operation((task) => {
+          progress(task);
+          emit(task);
+        }),
+      )
+    : operation(emit);
 const uploadGrants = new Set();
+const clipboardUploads = new ClipboardUploads(app.getPath('temp'), uploadGrants);
+const media = new MediaBridge(connectionFor, providerFor);
 const bucketRegions = new Map();
 const operationPlans = new Map();
 function rememberBuckets(id, buckets) {
@@ -69,7 +98,7 @@ function handle(channel, handler) {
       trusted(event);
       return await handler(...args);
     } catch (error) {
-      throw new Error(friendlyError(error));
+      throw new Error(network ? network.redact(friendlyError(error)) : friendlyError(error));
     }
   });
 }
@@ -82,6 +111,15 @@ async function connectionFor(id, bucket) {
   return { ...connection, region: bucketRegions.get(id + '/' + bucket) || connection.region };
 }
 function emit(transfer) {
+  if (['completed', 'cancelled', 'skipped'].includes(transfer.status)) {
+    const record = taskManager.records.get(transfer.id);
+    const source = record?.descriptor?.item?.path;
+    if (transfer.status === 'cancelled' && clipboardUploads.files.has(source)) {
+      record.metadata.canRetry = false;
+      transfer.canRetry = false;
+    }
+    if (source) void clipboardUploads.remove(source).catch(() => {});
+  }
   if (mainWindow && !mainWindow.isDestroyed())
     mainWindow.webContents.send('transfer:progress', transfer);
 }
@@ -113,16 +151,22 @@ function setupHandlers() {
     return validateConnection(input);
   }
   handle('window:appearance', (theme) => {
-    if (theme !== 'light' && theme !== 'dark') throw new Error('外观主题无效');
+    if (!['light', 'dark', 'system'].includes(theme)) throw new Error('外观主题无效');
     nativeTheme.themeSource = theme;
-    mainWindow.setBackgroundColor(theme === 'dark' ? '#131416' : '#ffffff');
+    updateAppearance();
+  });
+  function updateAppearance() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const dark = nativeTheme.shouldUseDarkColors;
+    mainWindow.setBackgroundColor(dark ? '#131416' : '#ffffff');
     if (process.platform !== 'darwin')
       mainWindow.setTitleBarOverlay({
-        color: theme === 'dark' ? '#19191c' : '#fafafa',
-        symbolColor: theme === 'dark' ? '#d7d7db' : '#525252',
+        color: dark ? '#19191c' : '#fafafa',
+        symbolColor: dark ? '#d7d7db' : '#525252',
         height: 43,
       });
-  });
+  }
+  nativeTheme.on('updated', updateAppearance);
   handle('connections:list', () => vault.list());
   handle('connections:save', (input) =>
     serialize(async () => {
@@ -152,11 +196,15 @@ function setupHandlers() {
       !request ||
       typeof request.prefix !== 'string' ||
       request.prefix.length > 1024 ||
-      (request.query && (typeof request.query !== 'string' || request.query.length > 200))
+      (request.query !== undefined &&
+        (typeof request.query !== 'string' || request.query.length > 200)) ||
+      (request.matchMode !== undefined && request.matchMode !== 'prefix')
     )
       throw new Error('搜索参数无效');
     const connection = await connectionFor(request.connectionId, request.bucket);
     if (request.prefix) ensureKey(request.prefix, connection.provider === 's3' ? 1024 : 1023);
+    if (request.matchMode === 'prefix' && request.query)
+      ensureKey(request.prefix + request.query, connection.provider === 's3' ? 1024 : 1023);
     return providerFor(connection).list(connection, request);
   });
   handle('storage:preview', async (id, bucket, object) => {
@@ -204,30 +252,49 @@ function setupHandlers() {
     for (const item of items) uploadGrants.add(item.path);
     return items;
   });
-  handle('storage:upload', async (id, bucket, prefix, items, conflict = 'reject') => {
-    if (
-      !Array.isArray(items) ||
-      !items.length ||
-      items.length > 100000 ||
-      typeof prefix !== 'string'
-    )
-      throw new Error('请选择 1–100000 个上传项');
-    for (const item of items)
-      if (!uploadGrants.has(item.path)) throw new Error('请通过文件选择器或拖放重新选择文件');
-    const connection = await connectionFor(id, bucket);
-    if (prefix) ensureKey(prefix, connection.provider === 's3' ? 1024 : 1023);
-    const expanded = await collectUploads(items);
-    const summary = await providerFor(connection).upload(
-      connection,
-      bucket,
-      prefix,
-      expanded,
-      emit,
-      conflict,
-    );
-    for (const item of items) uploadGrants.delete(item.path);
-    return summary;
-  });
+  handle(
+    'storage:upload',
+    async (id, bucket, prefix, items, conflict = 'reject', defaults = {}) => {
+      if (
+        !Array.isArray(items) ||
+        !items.length ||
+        items.length > 100000 ||
+        typeof prefix !== 'string'
+      )
+        throw new Error('请选择 1–100000 个上传项');
+      for (const item of items)
+        if (!uploadGrants.has(item.path)) throw new Error('请通过文件选择器或拖放重新选择文件');
+      if (new Set(items.map((item) => item.path)).size !== items.length)
+        throw new Error('上传项不能重复');
+      const connection = await connectionFor(id, bucket);
+      if (prefix) ensureKey(prefix, connection.provider === 's3' ? 1024 : 1023);
+      const expanded = await collectUploads(items);
+      const options = require('./object-management.cjs').validateDefaults(
+        defaults,
+        connection.provider,
+      );
+      for (const item of expanded) item.defaults = options;
+      for (const item of expanded) if (clipboardUploads.files.has(item.path)) item.clipboard = true;
+      for (const item of items) uploadGrants.delete(item.path);
+      try {
+        return await runBatch('upload', (report) =>
+          providerFor(connection).upload(connection, bucket, prefix, expanded, report, conflict),
+        );
+      } finally {
+        for (const item of items) {
+          if (!clipboardUploads.files.has(item.path)) continue;
+          const retained = [...taskManager.records.values()].some(
+            (task) =>
+              task.descriptor?.item?.path === item.path &&
+              ['queued', 'running', 'cancelling', 'paused', 'failed'].includes(
+                task.metadata.status,
+              ),
+          );
+          if (!retained) await clipboardUploads.remove(item.path);
+        }
+      }
+    },
+  );
   handle('storage:download', async (id, bucket, objects) => {
     if (!Array.isArray(objects) || !objects.length || objects.length > 1000)
       throw new Error('请选择 1–1000 项下载');
@@ -244,20 +311,24 @@ function setupHandlers() {
         defaultPath: safeFilename(objects[0].key),
       });
       if (!result.canceled && result.filePath)
-        await provider.download(connection, bucket, entries, result.filePath, emit);
+        await runBatch('download', (report) =>
+          provider.download(connection, bucket, entries, result.filePath, report),
+        );
     } else {
       const result = await dialog.showOpenDialog(mainWindow, {
         title: '选择下载目录',
         properties: ['openDirectory', 'createDirectory'],
       });
       if (!result.canceled && result.filePaths[0])
-        await providerFor(connection).download(
-          connection,
-          bucket,
-          entries,
-          result.filePaths[0],
-          emit,
-          true,
+        await runBatch('download', (report) =>
+          providerFor(connection).download(
+            connection,
+            bucket,
+            entries,
+            result.filePaths[0],
+            report,
+            true,
+          ),
         );
     }
   });
@@ -316,7 +387,9 @@ function setupHandlers() {
     if (!prepared || Date.now() - prepared.created > 600000)
       throw new Error('操作确认已过期，请重新选择');
     const connection = await connectionFor(prepared.id, prepared.plan.bucket);
-    return providerFor(connection).executeOperation(connection, prepared.plan, emit);
+    return runBatch('operation', (report) =>
+      providerFor(connection).executeOperation(connection, prepared.plan, report),
+    );
   });
   handle('transfer:cancel', (id) => taskManager.cancel(id));
   handle('transfer:pause', (id) => taskManager.pause(id));
@@ -377,6 +450,34 @@ async function createWindow() {
   else await mainWindow.loadURL('ossdesk://app/index.html');
 }
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') app.setAppUserModelId('io.stordock.client');
+  network = new NetworkSettings(app.getPath('userData'), safeStorage, (url) =>
+    session.defaultSession.resolveProxy(url),
+  );
+  await network.load().catch(() => network.block());
+  syncProfiles = new SyncProfiles(app.getPath('userData'));
+  notifications = new BatchNotifications(app.getPath('userData'), {
+    supported: () => Notification.isSupported(),
+    focused: () => !!mainWindow?.isFocused(),
+    show: ({ title, body }) => {
+      const notice = new Notification({
+        title,
+        body,
+        icon: path.join(__dirname, '../build/icon.png'),
+      });
+      notice.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      notice.show();
+    },
+  });
+  await notifications.load().catch(() => {
+    notifications.value.notifications = false;
+  });
+  protocol.handle('ossdesk-media', (request) => media.handle(request));
   protocol.handle('ossdesk', (request) => {
     const url = new URL(request.url);
     const dist = path.resolve(__dirname, '../dist');
@@ -434,7 +535,10 @@ app.whenReady().then(async () => {
   );
   taskManager.cleanup = async (task) => {
     const descriptor = task.descriptor;
-    if (!descriptor?.state?.checkpoint && !descriptor?.state?.temporary) return;
+    if (!descriptor?.state?.checkpoint && !descriptor?.state?.temporary) {
+      if (descriptor?.item?.path) await clipboardUploads.remove(descriptor.item.path);
+      return;
+    }
     const connection = await connectionFor(task.metadata.connectionId, descriptor.bucket);
     const identity = descriptor.connection;
     if (
@@ -448,8 +552,12 @@ app.whenReady().then(async () => {
       { ...connection, region: identity.region },
       descriptor,
     );
+    if (descriptor?.item?.path) await clipboardUploads.remove(descriptor.item.path);
   };
   setupHandlers();
+  for (const task of taskManager.records.values())
+    if (task.descriptor?.item?.path && ['paused', 'failed'].includes(task.metadata.status))
+      clipboardUploads.restore(task.descriptor.item.path);
   setupFeatures(handle, {
     vault,
     refresh,
@@ -460,6 +568,12 @@ app.whenReady().then(async () => {
     window: () => mainWindow,
     serialize,
     updates: setupUpdates(app),
+    clipboardUploads,
+    media,
+    openExternal: (url) => shell.openExternal(url),
+    network,
+    notifications,
+    syncProfiles,
   });
   await createWindow();
   if (taskManager.recoveryWarning)
@@ -480,8 +594,12 @@ app.on('before-quit', (event) => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
-  taskManager.shutdown().then(
-    () => app.quit(),
-    () => app.quit(),
-  );
+  taskManager
+    .shutdown()
+    .then(() => clipboardUploads.discard([...uploadGrants]))
+    .then(() => network?.close())
+    .then(
+      () => app.quit(),
+      () => app.quit(),
+    );
 });

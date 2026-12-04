@@ -9,39 +9,11 @@ const { mapListing, validateFolder, ensureKey, safeFilename } = require('./core.
 const { taskManager, abortError, retryable } = require('./tasks.cjs');
 const { validateRelativePath, uniqueName, prepareOperation } = require('./operations.cjs');
 
-const IMAGE_MIMES = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  avif: 'image/avif',
-  bmp: 'image/bmp',
-};
-const TEXT_EXT = new Set([
-  'txt',
-  'md',
-  'json',
-  'csv',
-  'log',
-  'js',
-  'ts',
-  'tsx',
-  'jsx',
-  'html',
-  'css',
-  'xml',
-  'yaml',
-  'yml',
-  'toml',
-  'ini',
-  'sql',
-  'sh',
-  'env',
-]);
 function client(connection, bucket) {
+  const { httpAgent, httpsAgent } = require('./network.cjs').agents();
   return new OSS({
+    agent: httpAgent,
+    httpsAgent,
     region: `oss-${connection.region}`,
     endpoint: connection.endpoint || undefined,
     accessKeyId: connection.accessKeyId,
@@ -108,42 +80,17 @@ class AliyunProvider {
   }
   async list(connection, request) {
     const sdk = this.client(connection, request.bucket);
+    const fast = request.matchMode === 'prefix';
     const result = await sdk.listV2({
-      prefix: request.prefix || '',
-      delimiter: request.query ? undefined : '/',
-      'max-keys': request.query ? 1000 : 200,
+      prefix: (request.prefix || '') + (fast ? request.query || '' : ''),
+      delimiter: request.query && !fast ? undefined : '/',
+      'max-keys': request.query && !fast ? 1000 : 200,
       'continuation-token': request.cursor || undefined,
     });
-    return mapListing(result, request.prefix || '', request.query || '');
+    return mapListing(result, request.prefix || '', fast ? '' : request.query || '');
   }
   async preview(connection, bucket, object) {
-    const key = ensureKey(object.key, connection.provider === 's3' ? 1024 : 1023);
-    const sdk = this.client(connection, bucket);
-    const head = await sdk.head(key);
-    const size = Number(head.res.headers['content-length']);
-    const ext = key.split('.').pop().toLowerCase();
-    const mime = IMAGE_MIMES[ext];
-    const isText = TEXT_EXT.has(ext);
-    const limit = mime ? 10 * 1024 * 1024 : 1024 * 1024;
-    if ((!mime && !isText) || !Number.isFinite(size) || size > limit)
-      return { kind: 'unsupported', size };
-    if (size === 0) return { kind: isText ? 'text' : 'unsupported', content: '', size };
-    const result = await sdk.getStream(key, { headers: { Range: `bytes=0-${limit}` } });
-    const chunks = [];
-    let received = 0;
-    try {
-      for await (const chunk of result.stream) {
-        received += chunk.length;
-        if (received > limit) throw new Error('文件超出预览大小限制，请下载后查看');
-        chunks.push(chunk);
-      }
-    } finally {
-      result.stream.destroy();
-    }
-    const buffer = Buffer.concat(chunks);
-    return mime
-      ? { kind: 'image', content: `data:${mime};base64,${buffer.toString('base64')}`, mime, size }
-      : { kind: 'text', content: buffer.toString('utf8'), mime: 'text/plain', size };
+    return require('./media.cjs').preview(this, connection, bucket, object);
   }
   async objectInfo(connection, bucket, key) {
     const result = await this.client(connection, bucket).head(
@@ -214,6 +161,13 @@ class AliyunProvider {
             let resolvedKey = state.resolvedKey;
             connection = await this.refreshConnection(connection, bucket);
             signal.throwIfAborted();
+            if (item.syncGuard)
+              await require('./sync.cjs').validateSyncItem(
+                this,
+                connection,
+                item.syncGuard,
+                signal,
+              );
             const sdk = this.client(connection, bucket);
             const stat = await fsp.lstat(item.path);
             if (stat.isSymbolicLink()) throw new Error('上传项不能是符号链接，请重新选择文件');
@@ -264,7 +218,14 @@ class AliyunProvider {
                 const options = {
                   headers: conflict === 'overwrite' ? {} : { 'x-oss-forbid-overwrite': 'true' },
                   signal,
+                  meta: item.defaults?.metadata,
                 };
+                for (const [field, header] of Object.entries({
+                  storageClass: 'x-oss-storage-class',
+                  cacheControl: 'Cache-Control',
+                  acl: 'x-oss-object-acl',
+                }))
+                  if (item.defaults?.[field]) options.headers[header] = item.defaults[field];
                 if (connection.provider === 's3' && item.expectedEtag)
                   options.headers['If-Match'] = item.expectedEtag;
                 try {
@@ -374,6 +335,14 @@ class AliyunProvider {
           async (signal, report, context) => {
             connection = await this.refreshConnection(connection, bucket);
             signal.throwIfAborted();
+            if (object.syncGuard)
+              await require('./sync.cjs').validateSyncItem(
+                this,
+                connection,
+                object.syncGuard,
+                signal,
+                true,
+              );
             const state = context.state;
             let target =
               state.target ||
@@ -462,9 +431,15 @@ class AliyunProvider {
                         Range: `bytes=${offset}-${size - 1}`,
                         'If-Match': state.etag,
                       }
-                    : {},
+                    : object.expectedEtag
+                      ? { 'If-Match': object.expectedEtag }
+                      : {},
                 });
                 const headers = result.res.headers;
+                if (object.expectedEtag && headers.etag !== object.expectedEtag) {
+                  result.stream.destroy();
+                  throw new Error('远端文件已变化，请重新比较同步');
+                }
                 if (
                   offset &&
                   (headers['content-range'] !== `bytes ${offset}-${size - 1}/${size}` ||
@@ -509,7 +484,14 @@ class AliyunProvider {
                     code: 'ERR_STREAM_PREMATURE_CLOSE',
                   });
               }
-              if (batch) {
+              if (object.syncGuard)
+                await require('./sync.cjs').validateSyncItem(
+                  this,
+                  connection,
+                  object.syncGuard,
+                  signal,
+                );
+              if (batch || (object.syncGuard && !object.syncGuard.local)) {
                 await fsp.link(temporary, target);
                 await fsp.unlink(temporary);
               } else await fsp.rename(temporary, target);
@@ -681,6 +663,7 @@ class AliyunProvider {
 function friendlyError(error) {
   const code = error.code || error.name;
   const status = error.$metadata?.httpStatusCode || error.status;
+  if (status === 407) return '代理认证失败，请检查网络设置中的账号和密码';
   const codes = {
     AccessDenied: '没有访问权限，请检查 RAM / IAM 授权、Bucket 和 Region',
     InvalidAccessKeyId: 'AccessKey ID 无效，请检查连接信息',
@@ -697,6 +680,10 @@ function friendlyError(error) {
     PermanentRedirect: 'Endpoint 或 Region 不匹配，请检查服务地址',
     AuthorizationHeaderMalformed: '签名地域不匹配，请检查 Region',
     NotImplemented: '此服务不支持所需的 S3 操作或条件写入，未执行兼容性降级',
+    AccessControlListNotSupported: '该存储桶已禁用 ACL，请使用服务端 Bucket Policy 管理访问权限',
+    BucketNotEmpty: '存储桶非空，请先处理对象、历史版本及未完成分片',
+    BucketAlreadyExists: 'Bucket 名称已被占用，请更换名称',
+    BucketAlreadyOwnedByYou: '该 Bucket 已存在，请刷新存储桶列表',
     ENOTFOUND: '无法解析 Endpoint，请检查服务地址',
     ECONNREFUSED: '无法连接存储服务，请检查地址、端口及服务状态',
     ETIMEDOUT: '连接超时，请检查网络后重试',

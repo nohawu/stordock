@@ -1,4 +1,8 @@
+export type ConnectionColor = 'default' | 'red' | 'amber' | 'green' | 'blue' | 'purple';
 export type Connection = {
+  color?: ConnectionColor;
+  customDomain?: string;
+  bucketDomains?: Record<string, string>;
   id: string;
   name: string;
   provider: 'aliyun' | 's3';
@@ -22,6 +26,12 @@ export type ConnectionInput = Omit<Connection, 'id'> & {
   credentialRefreshToken?: string;
 };
 export type Bucket = { name: string; region: string; createdAt?: string };
+export type MultipartUploadItem = {
+  key: string;
+  uploadId: string;
+  initiated?: string;
+  activeLocal?: boolean;
+};
 export type StorageObject = {
   key: string;
   name: string;
@@ -37,13 +47,16 @@ export type ListRequest = {
   bucket: string;
   prefix: string;
   query?: string;
+  matchMode?: 'prefix';
   cursor?: string;
 };
 export type ListResult = { objects: StorageObject[]; cursor?: string; scanned?: number };
 export type Preview = {
-  kind: 'image' | 'text' | 'unsupported';
+  kind: 'image' | 'text' | 'large-text' | 'pdf' | 'audio' | 'video' | 'unsupported';
   content?: string;
   mime?: string;
+  etag?: string;
+  range?: { start: number; end: number };
   size: number;
 };
 export type ObjectInfo = {
@@ -64,7 +77,7 @@ export type ObjectInfo = {
 export type Transfer = {
   id: string;
   name: string;
-  direction: 'upload' | 'download' | 'copy' | 'move' | 'delete';
+  direction: 'upload' | 'download' | 'copy' | 'move' | 'delete' | 'edit';
   status:
     | 'queued'
     | 'running'
@@ -89,6 +102,12 @@ export type Transfer = {
   canPause?: boolean;
 };
 export type ConflictPolicy = 'reject' | 'skip' | 'rename' | 'overwrite';
+export type UploadDefaults = {
+  storageClass?: string;
+  cacheControl?: string;
+  metadata?: Record<string, string>;
+  acl?: string;
+};
 export type UploadSummary = {
   completed: number;
   failed: number;
@@ -106,6 +125,20 @@ export type UploadItem = {
   directory?: boolean;
 };
 export interface StorageBridge {
+  onFeatureProgress?(
+    listener: (
+      value:
+        | { requestId: string; scanned: number; count: number; size: number }
+        | {
+            requestId: string;
+            kind: 'batch' | 'sync';
+            completed: number;
+            failed: number;
+            cancelled: number;
+            total: number;
+          },
+    ) => void,
+  ): () => void;
   feature<T = unknown>(action: string, input?: Record<string, unknown>): Promise<T>;
   connections(): Promise<Connection[]>;
   saveConnection(input: ConnectionInput): Promise<Connection>;
@@ -128,6 +161,7 @@ export interface StorageBridge {
     prefix: string,
     items: UploadItem[],
     conflict?: ConflictPolicy,
+    defaults?: UploadDefaults,
   ): Promise<UploadSummary>;
   download(connectionId: string, bucket: string, objects: StorageObject[]): Promise<void>;
   createFolder(connectionId: string, bucket: string, prefix: string, name: string): Promise<void>;
@@ -156,7 +190,7 @@ declare global {
       writeClipboardText?(value: string): Promise<void>;
       saveDemoDownload?(bucket: string, key: string, content: ArrayBuffer): Promise<void>;
       filePath(file: File): string;
-      setAppearance?(theme: 'light' | 'dark'): Promise<void>;
+      setAppearance?(theme: 'light' | 'dark' | 'system'): Promise<void>;
     };
   }
 }

@@ -46,6 +46,44 @@ function validateConnection(input) {
   }
   const bucket = text('bucket', false);
   if (bucket) validateBucket(bucket, provider);
+  const color = input.color ?? 'default';
+  if (!['default', 'red', 'amber', 'green', 'blue', 'purple'].includes(color))
+    throw new Error('连接环境色无效');
+  function domain(value) {
+    if (typeof value !== 'string' || value.length > 4096 || /[\s\x00-\x1f\x7f\\]/.test(value))
+      throw new Error('自定义域名格式无效');
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      throw new Error('自定义域名地址无效');
+    }
+    if (
+      (url.protocol !== 'https:' && !(input.allowInsecure === true && url.protocol === 'http:')) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new Error('自定义域名须使用 HTTPS，不能包含账号、查询参数或片段；HTTP 需要显式允许');
+    return url.href.replace(/\/$/, '');
+  }
+  const customDomain =
+    input.customDomain === undefined || input.customDomain === '' ? '' : domain(input.customDomain);
+  const bucketDomains = {};
+  if (input.bucketDomains !== undefined) {
+    if (
+      !input.bucketDomains ||
+      typeof input.bucketDomains !== 'object' ||
+      Array.isArray(input.bucketDomains) ||
+      Object.keys(input.bucketDomains).length > 100
+    )
+      throw new Error('Bucket 域名配置无效，最多 100 项');
+    for (const [name, value] of Object.entries(input.bucketDomains)) {
+      validateBucket(name, provider);
+      bucketDomains[name] = domain(value);
+    }
+  }
   const credentialRefreshUrl = text('credentialRefreshUrl', false);
   if (credentialRefreshUrl) {
     let url;
@@ -64,6 +102,10 @@ function validateConnection(input) {
     region,
     endpoint,
     bucket,
+    color,
+    customDomain,
+    bucketDomains,
+    allowInsecure: input.allowInsecure === true,
     accessKeyId: text('accessKeyId', !credentialRefreshUrl),
     accessKeySecret: text('accessKeySecret', !credentialRefreshUrl),
     stsToken: text('stsToken', false),

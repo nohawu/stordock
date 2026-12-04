@@ -382,14 +382,16 @@ test('tabs preserve selection, filters, sorting and scroll independently', async
           };
   });
   await page.getByRole('button', { name: '刷新文件', exact: true }).click();
-  await expect(page.locator('[data-object-key]')).toHaveCount(120);
+  await expect(page.locator('.filter-tabs')).toContainText('120');
+  expect(await page.locator('[data-object-key]').count()).toBeLessThan(80);
   await page.locator('.file-list-area').evaluate((el) => {
     el.scrollTop = 900;
   });
   await expect.poll(() => page.locator('.file-list-area').evaluate((el) => el.scrollTop)).toBe(900);
   await page.locator('.workspace-tab .tab-main').filter({ hasText: 'project-backups' }).click();
   await page.locator('.workspace-tab .tab-main').filter({ hasText: 'studio-assets' }).click();
-  await expect(page.locator('[data-object-key]')).toHaveCount(120);
+  await expect(page.locator('.filter-tabs')).toContainText('120');
+  expect(await page.locator('[data-object-key]').count()).toBeLessThan(80);
   await expect.poll(() => page.locator('.file-list-area').evaluate((el) => el.scrollTop)).toBe(900);
   await page.getByRole('button', { name: '查看传输任务', exact: true }).click();
   await page.getByRole('button', { name: '文件浏览', exact: true }).click();

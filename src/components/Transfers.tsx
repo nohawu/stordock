@@ -1,3 +1,4 @@
+import { t as i18nText } from '../i18n/index';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -7,6 +8,7 @@ import {
   Loader2,
   Trash2,
   RotateCcw,
+  Search,
   X,
   Files,
   FolderOpen,
@@ -25,6 +27,7 @@ export function Transfers({
   onRetry,
   onPause,
   onReveal,
+  onBatch,
 }: {
   transfers: Transfer[];
   onClear(): void;
@@ -32,8 +35,20 @@ export function Transfers({
   onRetry(id: string): void;
   onPause(id: string): void;
   onReveal(id: string): void;
+  onBatch(action: 'pause-all' | 'resume-all' | 'retry-failed'): Promise<void>;
 }) {
   const [filter, setFilter] = useState('all');
+  const [direction, setDirection] = useState('all');
+  const [query, setQuery] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+  async function batch(action: 'pause-all' | 'resume-all' | 'retry-failed') {
+    setBatchBusy(true);
+    try {
+      await onBatch(action);
+    } finally {
+      setBatchBusy(false);
+    }
+  }
   const [concurrency, setConcurrency] = useState(3);
   const [configError, setConfigError] = useState('');
   const [configBusy, setConfigBusy] = useState(false);
@@ -62,38 +77,89 @@ export function Transfers({
       setConfigBusy(false);
     }
   }
-  const visible = transfers.filter(
-    (t) =>
-      filter === 'all' ||
-      (filter === 'running'
-        ? isActiveTransfer(t)
-        : ['completed', 'failed', 'cancelled', 'skipped', 'paused'].includes(filter)
-          ? t.status === filter
-          : t.direction === filter),
-  );
+  const visible = transfers
+    .filter((t) => `${t.name} ${t.bucket}`.toLowerCase().includes(query.trim().toLowerCase()))
+    .filter(
+      (t) =>
+        direction === 'all' ||
+        (direction === 'operation'
+          ? !['upload', 'download'].includes(t.direction)
+          : t.direction === direction),
+    )
+    .filter(
+      (t) => filter === 'all' || (filter === 'running' ? isActiveTransfer(t) : t.status === filter),
+    );
   const running = transfers.filter(isActiveTransfer).length;
+  const paused = transfers.filter((t) => t.status === 'paused').length;
+  const failed = transfers.filter((t) => t.status === 'failed').length;
+  const completed = transfers.filter((t) => t.status === 'completed').length;
   return (
     <div className="transfers-page">
       <div className="page-heading">
         <div>
-          <h1>传输中心</h1>
-          <p>管理传输进度，继续未完成的任务或打开下载位置</p>
+          <h1>{i18nText('传输中心')}</h1>
+          <p>{i18nText('管理传输进度，继续未完成的任务或打开下载位置')}</p>
         </div>
         <div className="transfer-controls">
+          <div className="control-group">
+            <button
+              className="button secondary"
+              disabled={
+                batchBusy ||
+                !window.ossDesk ||
+                !transfers.some(
+                  (t) =>
+                    !t.id.startsWith('demo-') &&
+                    ['queued', 'running'].includes(t.status) &&
+                    t.canPause !== false &&
+                    ['upload', 'download'].includes(t.direction),
+                )
+              }
+              onClick={() => void batch('pause-all')}
+            >
+              <Pause size={13} />
+              {i18nText('全部暂停')}
+            </button>
+            <button
+              className="button secondary"
+              disabled={
+                batchBusy || !transfers.some((t) => t.status === 'paused' && t.canRetry !== false)
+              }
+              onClick={() => void batch('resume-all')}
+            >
+              <Play size={13} />
+              {i18nText('全部继续')}
+            </button>
+            <button
+              className="button secondary"
+              disabled={
+                batchBusy || !transfers.some((t) => t.status === 'failed' && t.canRetry !== false)
+              }
+              onClick={() => void batch('retry-failed')}
+            >
+              <RotateCcw size={13} />
+              {i18nText('重试所有失败项')}
+            </button>
+          </div>
           {window.ossDesk && (
             <label>
-              同时传输{' '}
+              {i18nText('同时传输')}{' '}
               <select
-                aria-label="同时传输数"
+                aria-label={i18nText('同时传输数')}
                 value={concurrency}
                 disabled={configBusy}
                 onChange={(event) => void changeConcurrency(Number(event.target.value))}
               >
-                {Array.from({ length: 8 }, (_, index) => (
-                  <option key={index} value={index + 1}>
-                    {index + 1}
-                  </option>
-                ))}
+                {Array.from(
+                  {
+                    length: 8,
+                  },
+                  (_, index) => (
+                    <option key={index} value={index + 1}>
+                      {index + 1}
+                    </option>
+                  ),
+                )}
               </select>
             </label>
           )}
@@ -102,60 +168,110 @@ export function Transfers({
             disabled={!transfers.some((t) => !isActiveTransfer(t) && t.status !== 'paused')}
             onClick={onClear}
           >
-            <Trash2 size={15} />
-            清除已结束
+            <Trash2 size={14} />
+            {i18nText('清除已结束')}
           </button>
         </div>
       </div>
       {configError && (
         <p className="error-text" role="alert">
-          {configError}
+          {i18nText(configError)}
         </p>
       )}
       <div className="transfer-summary">
         <span className="summary-symbol">
-          <HardDriveDownload size={26} />
+          <HardDriveDownload size={22} />
         </span>
         <div>
-          <strong>{running ? `${running} 个任务正在传输` : '没有正在进行的传输'}</strong>
+          <strong>
+            {running ? i18nText('{0} 个任务正在传输', [running]) : i18nText('没有正在进行的传输')}
+          </strong>
           <p>
-            {transfers.length} 个任务 · {transfers.filter((t) => t.status === 'completed').length}{' '}
-            个已完成
+            {transfers.length}
+            {i18nText(' 个任务 · ')}
+            {completed} {i18nText('个已完成')}
+            {failed > 0 ? ` · ${failed} ${i18nText('个失败')}` : ''}
           </p>
         </div>
+        {!window.ossDesk && (
+          <span className="summary-hint">
+            {i18nText('浏览器演示支持任务搜索和失败重试；暂停与继续需要桌面客户端。')}
+          </span>
+        )}
       </div>
-      <div className="file-toolbar">
+      <div className="file-toolbar transfers-toolbar">
         <div className="filter-tabs">
-          {[
-            ['all', '全部任务'],
-            ['running', '传输中'],
-            ['paused', '已暂停'],
-            ['failed', '失败'],
-            ['completed', '已完成'],
-            ['cancelled', '已取消'],
-            ['skipped', '已跳过'],
-            ['upload', '上传'],
-            ['download', '下载'],
-          ].map(([value, name]) => (
+          {(
+            [
+              ['all', '全部任务', transfers.length],
+              ['running', '传输中', running],
+              ['paused', '已暂停', paused],
+              ['failed', '失败', failed],
+              ['completed', '已完成', completed],
+              ['cancelled', '已取消', 0],
+              ['skipped', '已跳过', 0],
+            ] as const
+          ).map(([value, name, count]) => (
             <button
               key={value}
+              aria-label={i18nText(name)}
               className={filter === value ? 'active' : ''}
               onClick={() => setFilter(value)}
             >
-              {name}
+              {i18nText(name)}
+              {count > 0 && (
+                <span aria-hidden="true" className={value === 'failed' ? 'badge-danger' : ''}>
+                  {count}
+                </span>
+              )}
             </button>
           ))}
+        </div>
+        <div className="file-toolbar-right">
+          <select
+            className="transfer-direction-select"
+            aria-label={i18nText('筛选任务类型')}
+            value={direction}
+            onChange={(event) => setDirection(event.target.value)}
+          >
+            <option value="all">{i18nText('全部类型')}</option>
+            <option value="upload">{i18nText('上传')}</option>
+            <option value="download">{i18nText('下载')}</option>
+            <option value="operation">{i18nText('对象操作')}</option>
+          </select>
+          <label className="file-search transfer-search-box">
+            <Search size={14} />
+            <input
+              aria-label={i18nText('搜索传输任务')}
+              placeholder={i18nText('按文件名或 Bucket 搜索任务…')}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label={i18nText('清除任务搜索')}
+                onClick={() => setQuery('')}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </label>
         </div>
       </div>
       <div className="transfer-list">
         {!visible.length ? (
           <div className="large-empty">
             <HardDriveDownload size={38} strokeWidth={1.2} />
-            <h3>{filter === 'all' ? '没有传输任务' : '没有符合条件的任务'}</h3>
+            <h3>
+              {filter === 'all' && !query
+                ? i18nText('没有传输任务')
+                : i18nText('没有符合条件的任务')}
+            </h3>
             <p>
-              {filter === 'all'
-                ? '上传或下载文件后，可以在这里查看进度和结果。'
-                : '切换筛选条件，查看其他传输记录。'}
+              {filter === 'all' && !query
+                ? i18nText('上传或下载文件后，可以在这里查看进度和结果。')
+                : i18nText('切换筛选条件，查看其他传输记录。')}
             </p>
           </div>
         ) : (
@@ -163,11 +279,11 @@ export function Transfers({
             <div className="transfer-row" key={t.id}>
               <span className={`transfer-direction ${t.direction}`}>
                 {t.direction === 'upload' ? (
-                  <ArrowUpFromLine size={20} />
+                  <ArrowUpFromLine size={18} />
                 ) : t.direction === 'download' ? (
-                  <ArrowDownToLine size={20} />
+                  <ArrowDownToLine size={18} />
                 ) : (
-                  <Files size={20} />
+                  <Files size={18} />
                 )}
               </span>
               <div className="transfer-detail">
@@ -175,7 +291,7 @@ export function Transfers({
                   {t.status === 'completed' && t.direction === 'download' && t.localPath ? (
                     <button
                       className="transfer-filename"
-                      title="打开所在目录"
+                      title={i18nText('打开所在目录')}
                       onClick={() => onReveal(t.id)}
                     >
                       {t.name}
@@ -185,11 +301,19 @@ export function Transfers({
                   )}
                 </strong>
                 <small>
-                  {t.bucket} <span>·</span> {formatBytes(t.size)} <span>·</span> {directionLabel(t)}
+                  {t.bucket} <span>·</span>{' '}
+                  {isActiveTransfer(t) && t.transferred !== undefined && t.size > 0
+                    ? `${formatBytes(t.transferred)} / ${formatBytes(t.size)}`
+                    : formatBytes(t.size)}{' '}
+                  <span>·</span> {directionLabel(t)}
                 </small>
                 {isActiveTransfer(t) && (
                   <div className="progress-track">
-                    <i style={{ width: `${t.progress}%` }} />
+                    <i
+                      style={{
+                        width: `${t.progress}%`,
+                      }}
+                    />
                   </div>
                 )}
                 {t.error && <p className="error-text">{t.error}</p>}
@@ -197,7 +321,11 @@ export function Transfers({
                   <small>
                     {formatBytes(t.speed)}/s
                     {t.remaining !== undefined
-                      ? ` · 剩余约 ${t.remaining < 60 ? `${t.remaining} 秒` : `${Math.ceil(t.remaining / 60)} 分钟`}`
+                      ? i18nText(' · 剩余约 {0}', [
+                          t.remaining < 60
+                            ? `${t.remaining} 秒`
+                            : `${Math.ceil(t.remaining / 60)} 分钟`,
+                        ])
                       : ''}
                   </small>
                 )}
@@ -210,28 +338,28 @@ export function Transfers({
                   <>
                     <Loader2 size={14} className="spin" />
                     {t.status === 'cancelling'
-                      ? '正在停止…'
+                      ? i18nText('正在停止…')
                       : t.status === 'queued'
-                        ? '等待传输'
+                        ? i18nText('等待传输')
                         : `${t.progress}%`}
                   </>
                 ) : t.status === 'completed' ? (
                   <>
                     <CheckCircle2 size={15} />
-                    已完成
+                    {i18nText('已完成')}
                   </>
                 ) : t.status === 'failed' ? (
                   <>
                     <CircleAlert size={15} />
-                    传输失败
+                    {i18nText('传输失败')}
                   </>
                 ) : (
                   <>
                     {t.status === 'paused'
-                      ? '已暂停'
+                      ? i18nText('已暂停')
                       : t.status === 'cancelled'
-                        ? '已取消'
-                        : '已跳过'}
+                        ? i18nText('已取消')
+                        : i18nText('已跳过')}
                   </>
                 )}
               </span>
@@ -243,8 +371,8 @@ export function Transfers({
                   ['upload', 'download'].includes(t.direction) && (
                     <button
                       className="icon-button"
-                      aria-label={`暂停任务 ${t.name}`}
-                      title="暂停"
+                      aria-label={i18nText('暂停任务 {0}', [t.name])}
+                      title={i18nText('暂停')}
                       onClick={() => onPause(t.id)}
                     >
                       <Pause size={14} />
@@ -253,8 +381,8 @@ export function Transfers({
                 {t.status === 'completed' && t.direction === 'download' && t.localPath && (
                   <button
                     className="icon-button reveal-download"
-                    aria-label={`打开保存目录 ${t.name}`}
-                    title={`打开所在目录：${t.localPath}`}
+                    aria-label={i18nText('打开保存目录 {0}', [t.name])}
+                    title={i18nText('打开所在目录：{0}', [t.localPath])}
                     onClick={() => onReveal(t.id)}
                   >
                     <FolderOpen size={17} />
@@ -263,8 +391,8 @@ export function Transfers({
                 {t.status === 'paused' && (
                   <button
                     className="icon-button"
-                    aria-label={`取消任务 ${t.name}`}
-                    title="取消并清理临时文件或分片"
+                    aria-label={i18nText('取消任务 {0}', [t.name])}
+                    title={i18nText('取消并清理临时文件或分片')}
                     onClick={() => onCancel(t.id)}
                   >
                     <X size={14} />
@@ -273,7 +401,7 @@ export function Transfers({
                 {isActiveTransfer(t) ? (
                   <button
                     className="icon-button"
-                    aria-label={`取消任务 ${t.name}`}
+                    aria-label={i18nText('取消任务 {0}', [t.name])}
                     disabled={t.status === 'cancelling'}
                     onClick={() => onCancel(t.id)}
                   >
@@ -284,11 +412,11 @@ export function Transfers({
                     className="button mini"
                     aria-label={`${t.status === 'paused' ? '继续任务' : '重试任务'} ${t.name}`}
                     disabled={t.canRetry === false}
-                    title={t.canRetry === false ? '请重新选择对象并确认操作' : undefined}
+                    title={t.canRetry === false ? i18nText('请重新选择对象并确认操作') : undefined}
                     onClick={() => onRetry(t.id)}
                   >
                     {t.status === 'paused' ? <Play size={13} /> : <RotateCcw size={13} />}
-                    {t.status === 'paused' ? '继续' : '重试'}
+                    {t.status === 'paused' ? i18nText('继续') : i18nText('重试')}
                   </button>
                 ) : (
                   <span className="transfer-action-placeholder" />

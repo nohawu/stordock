@@ -33,7 +33,21 @@ function ensureKey(key, maxBytes = 1023) {
   return key;
 }
 function mapListing(result, prefix, query = '') {
-  const folders = (result.prefixes || []).map((key) => ({
+  const folderKeys = new Set(result.prefixes || []);
+  if (query)
+    for (const object of result.objects || []) {
+      const key = object.name;
+      for (
+        let slash = key.indexOf('/', prefix.length);
+        slash >= 0;
+        slash = key.indexOf('/', slash + 1)
+      ) {
+        const folder = key.slice(0, slash + 1);
+        if (folder !== prefix && folder.toLowerCase().includes(query.toLowerCase()))
+          folderKeys.add(folder);
+      }
+    }
+  const folders = [...folderKeys].map((key) => ({
     key,
     name: key.slice(prefix.length).replace(/\/$/, ''),
     kind: 'folder',

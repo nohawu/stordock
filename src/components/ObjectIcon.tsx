@@ -5,6 +5,7 @@ import {
   FileImage,
   FileText,
   FileVideo,
+  FileAudio,
   Folder,
   FileType2,
 } from 'lucide-react';
@@ -27,6 +28,8 @@ export function ObjectIcon({
       code: Braces,
       archive: FileArchive,
       video: FileVideo,
+      audio: FileAudio,
+      other: File,
       pdf: FileType2,
       text: FileText,
     }[type] || File;

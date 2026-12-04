@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { createS3Fixture } = createRequire(import.meta.url)('../tests/s3-fixture.cjs');
 const s3 = await createS3Fixture({ versioning: true });
-const testRoot = path.resolve('test-results');
+const testRoot = path.resolve('.desktop-smoke');
 await fs.mkdir(testRoot, { recursive: true });
 const data = await fs.mkdtemp(path.join(testRoot, 'desktop-session-'));
 const fixture = 'Native upload and streaming download. 中文内容';
@@ -42,6 +42,13 @@ try {
   await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('dark');
   await page.getByRole('button', { name: '切换浅色主题', exact: true }).click();
   await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('light');
+  await page.getByRole('button', { name: '偏好设置', exact: true }).click();
+  await page.getByRole('button', { name: '跟随系统', exact: true }).click();
+  await expect
+    .poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource))
+    .toBe('system');
+  await page.getByRole('button', { name: '浅色', exact: true }).click();
+  await page.getByRole('button', { name: '完成', exact: true }).click();
   const security = await app.evaluate(async ({ BrowserWindow, safeStorage }) => {
     const prefs = BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences();
     const encrypted = await safeStorage.encryptStringAsync('native-encryption-check');
@@ -62,14 +69,78 @@ try {
   await page.getByRole('textbox', { name: '连接名称', exact: true }).fill('桌面集成测试');
   await page.getByRole('textbox', { name: 'AccessKey ID', exact: true }).fill('integration-key');
   await page.getByLabel('AccessKey Secret', { exact: true }).fill('integration-secret');
+  await page.getByRole('button', { name: '高级配置', exact: true }).click();
+  await page.getByRole('combobox', { name: '连接环境色', exact: true }).selectOption('red');
+  await page
+    .getByRole('textbox', { name: '自定义访问域名', exact: true })
+    .fill('https://cdn.example.com/base');
   await page.getByRole('button', { name: '测试连接', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('连接成功');
   await page.getByRole('button', { name: '保存并连接', exact: true }).click();
   await expect(page.getByRole('button', { name: 'native-check.json', exact: true })).toBeVisible();
   const persisted = await fs.readFile(path.join(data, 'connections.json'), 'utf8');
   assert.ok(!persisted.includes('integration-secret'));
+  assert.equal(JSON.parse(persisted)[0].metadata.color, 'red');
+  const clipboardFixture =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1cAAAAASUVORK5CYII=';
+  const staged = await page.evaluate(async (encoded) => {
+    const content = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0)).buffer;
+    return window.ossDesk.feature('files:stage-clipboard', { content, mime: 'image/png' });
+  }, clipboardFixture);
+  assert.ok((await fs.stat(staged.path)).isFile());
+  // The stage action cannot be used to grant arbitrary local paths.
+  const unauthorized = await page.evaluate(
+    async (target) => {
+      const bridge = window.ossDesk;
+      const connection = (await bridge.connections())[0];
+      try {
+        await bridge.upload(connection.id, 'integration-bucket', '', [
+          { path: target, name: 'unauthorized.txt' },
+        ]);
+        return false;
+      } catch (error) {
+        return /重新选择文件/.test(error.message);
+      }
+    },
+    path.join(data, 'upload-fixture.txt'),
+  );
+  assert.ok(unauthorized);
+  await page.evaluate(
+    (item) => window.ossDesk.feature('files:discard-clipboard', { paths: [item.path] }),
+    staged,
+  );
+  await assert.rejects(fs.stat(staged.path), { code: 'ENOENT' });
+  // Pasting an in-memory bitmap must reach the native upload confirmation.
+  await page.getByRole('button', { name: 'native-check.json', exact: true }).click();
+  await page.evaluate((encoded) => {
+    const content = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+    const data = new DataTransfer();
+    data.items.add(new File([content], 'image.png', { type: 'image/png' }));
+    document.activeElement.dispatchEvent(
+      new ClipboardEvent('paste', { bubbles: true, clipboardData: data }),
+    );
+  }, clipboardFixture);
+  await expect(page.locator('dialog')).toContainText('clipboard-');
+  const clipName = await page.locator('dialog .operation-sources code').first().textContent();
+  await page.getByRole('button', { name: '开始上传', exact: true }).click();
+  await expect(page.getByRole('button', { name: clipName, exact: true })).toBeVisible();
+  const clipRecord = JSON.parse(
+    await fs.readFile(path.join(data, 'transfers.json'), 'utf8'),
+  ).records.find((row) => row.metadata.name === clipName);
+  assert.equal(clipRecord.metadata.status, 'completed');
+  await expect
+    .poll(async () =>
+      fs.stat(clipRecord.descriptor.item.path).then(
+        () => true,
+        () => false,
+      ),
+    )
+    .toBe(false);
   await page.getByRole('button', { name: 'native-check.json', exact: true }).click();
   await expect(page.locator('.text-preview')).toContainText('desktop integration');
+  await expect(page.locator('.metadata')).toContainText(
+    'https://cdn.example.com/base/native-check.json',
+  );
   // The native bridge must work even when the renderer clipboard API is denied.
   await page.evaluate(() =>
     Object.defineProperty(navigator.clipboard, 'writeText', {
@@ -82,12 +153,8 @@ try {
     'title',
     '已复制',
   );
-  assert.ok(
-    await app.evaluate(
-      async ({ clipboard }) => (await clipboard.readText()) === 'native-check.json',
-    ),
-    'Native object-path clipboard copy failed',
-  );
+  const nativeCopiedKey = await app.evaluate(async ({ clipboard }) => await clipboard.readText());
+  assert.equal(nativeCopiedKey, 'native-check.json', 'Native object-path clipboard copy failed');
   await page.getByRole('button', { name: '复制当前路径', exact: true }).click();
   assert.ok(
     await app.evaluate(
@@ -162,14 +229,16 @@ try {
   await expect(page.locator('.metadata')).toContainText(`${s3.endpoint}/${s3.bucket}/hello.json`);
   await expect(page.locator('.metadata')).toContainText('fixture-project');
   await page.getByRole('button', { name: '管理属性、版本与归档', exact: true }).click();
-  await page.getByRole('textbox', { name: 'contentType', exact: true }).fill('application/json');
-  await page.getByRole('textbox', { name: 'cacheControl', exact: true }).fill('max-age=120');
+  await page.getByLabel('contentType', { exact: true }).fill('application/json');
+  await page.getByLabel('cacheControl', { exact: true }).fill('max-age=120');
+  await page.getByRole('button', { name: 'JSON 模式', exact: true }).click();
   await page
     .getByRole('textbox', { name: '自定义元数据', exact: true })
     .fill('{"project":"managed"}');
   await page.getByRole('button', { name: '保存属性', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('对象属性已保存');
   await page.getByRole('button', { name: '标签', exact: true }).click();
+  await page.getByRole('button', { name: 'JSON 模式', exact: true }).click();
   await page.getByRole('textbox', { name: '对象标签', exact: true }).fill('{"env":"desktop"}');
   await page.getByRole('button', { name: '保存标签', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('对象标签已保存');
@@ -342,7 +411,9 @@ try {
       return interrupted?.status === 'running' && interrupted.progress > 0;
     })
     .toBe(true);
-  await page.evaluate((id) => window.ossDesk.pauseTransfer(id), interrupted.id);
+  const pausedBatch = await page.evaluate(() => window.ossDesk.feature('transfers:pause-all'));
+  assert.equal(pausedBatch.count, 1);
+  assert.deepEqual(pausedBatch.errors, []);
   await expect
     .poll(
       async () =>
@@ -370,7 +441,11 @@ try {
   );
   assert.ok(restoredTasks.some((task) => task.id === interrupted.id && task.status === 'paused'));
   s3.controls.slowDownloadKey = undefined;
-  await restored.evaluate((id) => window.ossDesk.retryTransfer(id), interrupted.id);
+  const resumedBatch = await restored.evaluate(() =>
+    window.ossDesk.feature('transfers:resume-all'),
+  );
+  assert.equal(resumedBatch.count, 1);
+  assert.deepEqual(resumedBatch.errors, []);
   assert.ok(
     (await fs.readFile(path.join(data, 'download-result.txt'))).equals(Buffer.alloc(64 * 1024, 82)),
   );
@@ -395,7 +470,7 @@ try {
       !journal.includes('fixture-token'),
   );
   await restored.getByRole('button', { name: '文件浏览', exact: true }).click();
-  await restored.getByRole('button', { name: '桌面集成测试 OSS', exact: true }).first().click();
+  await restored.locator('.connection-expand').filter({ hasText: '桌面集成测试' }).first().click();
   await restored
     .locator('.connection-tree')
     .getByRole('button', { name: 'integration-bucket', exact: true })
@@ -404,7 +479,7 @@ try {
   await expect(
     restored.getByRole('button', { name: 'native-check.json', exact: true }),
   ).toBeVisible();
-  await restored.getByRole('button', { name: 'S3 集成测试 S3', exact: true }).first().click();
+  await restored.locator('.connection-expand').filter({ hasText: 'S3 集成测试' }).first().click();
   await restored
     .locator('.connection-tree')
     .getByRole('button', { name: 'media.bucket', exact: true })

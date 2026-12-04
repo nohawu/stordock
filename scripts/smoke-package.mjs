@@ -26,6 +26,14 @@ try {
   if (!state.packaged) throw new Error('Expected a packaged application');
   if (!(await page.evaluate(() => !!window.ossDesk)))
     throw new Error('Preload bridge did not initialize');
+  const network = await page.evaluate(() => window.ossDesk.feature('settings:network'));
+  if (network.error) throw new Error('Packaged network settings failed to initialize');
+  await page.evaluate(() =>
+    window.ossDesk.feature('settings:network', { mode: 'system', caPath: '', save: true }),
+  );
+  await page.evaluate(() =>
+    window.ossDesk.feature('settings:network', { mode: 'direct', caPath: '', save: true }),
+  );
   await page.evaluate(() =>
     Object.defineProperty(navigator.clipboard, 'writeText', {
       configurable: true,

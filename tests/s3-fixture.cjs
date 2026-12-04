@@ -30,6 +30,10 @@ async function createS3Fixture(options = {}) {
   }
   if (options.versioning) for (const [key, body] of objects) capture(key, body);
   const uploads = new Map();
+  const bucketObjects = new Map([[bucket, objects]]),
+    bucketCors = new Map(),
+    bucketVersioning = new Map(),
+    acls = new Map();
   const requests = [];
   const controls = {
     failCopyKey: options.failCopyKey,
@@ -64,9 +68,82 @@ async function createS3Fixture(options = {}) {
       if (request.method === 'GET' && !requestBucket)
         return sendXml(
           200,
-          `<ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Owner><ID>fixture</ID><DisplayName>fixture</DisplayName></Owner><Buckets><Bucket><Name>${bucket}</Name><CreationDate>2026-11-20T00:00:00Z</CreationDate></Bucket></Buckets></ListAllMyBucketsResult>`,
+          `<ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Owner><ID>fixture</ID><DisplayName>fixture</DisplayName></Owner><Buckets>${[...bucketObjects.keys()].map((name) => `<Bucket><Name>${name}</Name><CreationDate>2026-11-20T00:00:00Z</CreationDate></Bucket>`).join('')}</Buckets></ListAllMyBucketsResult>`,
         );
-      if (requestBucket !== bucket) return error(404, 'NoSuchBucket');
+      if (request.method === 'PUT' && requestBucket && !key && !url.search) {
+        if (bucketObjects.has(requestBucket)) return error(409, 'BucketAlreadyOwnedByYou');
+        bucketObjects.set(requestBucket, new Map());
+        response.writeHead(200);
+        return response.end();
+      }
+      if (!bucketObjects.has(requestBucket)) return error(404, 'NoSuchBucket');
+      const objects = bucketObjects.get(requestBucket);
+      if (!key && request.method === 'DELETE' && !url.search) {
+        if (objects.size) return error(409, 'BucketNotEmpty');
+        bucketObjects.delete(requestBucket);
+        response.writeHead(204);
+        return response.end();
+      }
+      if (!key && request.method === 'HEAD') {
+        response.writeHead(200, { 'x-amz-bucket-region': 'us-east-1' });
+        return response.end();
+      }
+      if (!key && url.searchParams.has('location'))
+        return sendXml(
+          200,
+          '<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>',
+        );
+      if (url.searchParams.has('acl')) {
+        const identity = `${requestBucket}/${key}`;
+        if (request.method === 'PUT') {
+          acls.set(identity, request.headers['x-amz-acl']);
+          response.writeHead(200);
+          return response.end();
+        }
+        const acl = acls.get(identity) || 'private';
+        return sendXml(
+          200,
+          `<AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Owner><ID>fixture</ID><DisplayName>fixture</DisplayName></Owner><AccessControlList><Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>fixture</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>${acl !== 'private' ? `<Grant><Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>${acl === 'public-read-write' ? 'FULL_CONTROL' : 'READ'}</Permission></Grant>` : ''}</AccessControlList></AccessControlPolicy>`,
+        );
+      }
+      if (!key && url.searchParams.has('cors')) {
+        if (request.method === 'GET')
+          return bucketCors.has(requestBucket)
+            ? sendXml(200, bucketCors.get(requestBucket))
+            : error(404, 'NoSuchCORSConfiguration');
+        if (request.method === 'PUT') bucketCors.set(requestBucket, body.toString());
+        if (request.method === 'DELETE') bucketCors.delete(requestBucket);
+        response.writeHead(request.method === 'DELETE' ? 204 : 200);
+        return response.end();
+      }
+      if (!key && url.searchParams.has('versioning')) {
+        if (request.method === 'PUT') {
+          bucketVersioning.set(requestBucket, /<Status>(.*?)<\/Status>/.exec(body.toString())?.[1]);
+          response.writeHead(200);
+          return response.end();
+        }
+        return sendXml(
+          200,
+          `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${bucketVersioning.has(requestBucket) ? `<Status>${bucketVersioning.get(requestBucket)}</Status>` : options.versioning ? '<Status>Enabled</Status>' : ''}</VersioningConfiguration>`,
+        );
+      }
+      if (!key && url.searchParams.has('lifecycle'))
+        return error(404, 'NoSuchLifecycleConfiguration');
+      if (!key && request.method === 'GET' && url.searchParams.has('uploads')) {
+        const sorted = [...uploads].sort(
+          ([aId, a], [bId, b]) => a.key.localeCompare(b.key) || aId.localeCompare(bId),
+        );
+        const marker = url.searchParams.get('upload-id-marker'),
+          offset = marker ? Math.max(0, sorted.findIndex(([id]) => id === marker) + 1) : 0,
+          limit = Number(url.searchParams.get('max-uploads') || 200),
+          page = sorted.slice(offset, offset + limit),
+          more = offset + limit < sorted.length,
+          last = page.at(-1);
+        return sendXml(
+          200,
+          `<ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${requestBucket}</Bucket><IsTruncated>${more}</IsTruncated>${more ? `<NextKeyMarker>${xml(last[1].key)}</NextKeyMarker><NextUploadIdMarker>${xml(last[0])}</NextUploadIdMarker>` : ''}${page.map(([id, item]) => `<Upload><Key>${xml(item.key)}</Key><UploadId>${xml(id)}</UploadId><Initiated>2026-12-03T01:00:00Z</Initiated></Upload>`).join('')}</ListMultipartUploadsResult>`,
+        );
+      }
       if (request.method === 'GET' && url.searchParams.has('versions')) {
         const prefix = url.searchParams.get('prefix') || '';
         const rows = [...history]
@@ -230,6 +307,12 @@ async function createS3Fixture(options = {}) {
               ),
             );
           else if (attributes.has(sourceKey)) attributes.set(key, { ...attributes.get(sourceKey) });
+          acls.set(
+            `${requestBucket}/${key}`,
+            request.headers['x-amz-grant-read']?.includes('global/AllUsers')
+              ? 'public-read'
+              : request.headers['x-amz-acl'] || 'private',
+          );
           capture(key, source);
           return sendXml(
             200,
@@ -239,6 +322,31 @@ async function createS3Fixture(options = {}) {
         if (request.headers['if-none-match'] === '*' && objects.has(key))
           return error(412, 'PreconditionFailed');
         objects.set(key, body);
+        if (request.headers['x-amz-tagging'])
+          tagSets.set(
+            key,
+            Object.fromEntries(new URLSearchParams(request.headers['x-amz-tagging'])),
+          );
+        else tagSets.delete(key);
+        if (request.headers['x-amz-grant-read']?.includes('global/AllUsers'))
+          acls.set(`${requestBucket}/${key}`, 'public-read');
+        attributes.set(
+          key,
+          Object.fromEntries(
+            Object.entries(request.headers).filter(
+              ([name]) =>
+                [
+                  'content-type',
+                  'cache-control',
+                  'content-disposition',
+                  'content-encoding',
+                  'content-language',
+                  'expires',
+                  'x-amz-storage-class',
+                ].includes(name) || name.startsWith('x-amz-meta-'),
+            ),
+          ),
+        );
         capture(key, body);
         response.writeHead(200, { ETag: etag(body) });
         return response.end();
@@ -263,6 +371,8 @@ async function createS3Fixture(options = {}) {
           : undefined;
         const value = version ? storedVersion?.body : objects.get(key);
         if (!value) return error(404, 'NoSuchKey');
+        if (request.headers['if-match'] && request.headers['if-match'] !== etag(value))
+          return error(412, 'PreconditionFailed');
         const range = request.headers.range?.match(/^bytes=(\d+)-(\d+)$/);
         const output = range ? value.subarray(Number(range[1]), Number(range[2]) + 1) : value;
         response.writeHead(range ? 206 : 200, {
@@ -309,6 +419,10 @@ async function createS3Fixture(options = {}) {
     attributes,
     tagSets,
     history,
+    bucketObjects,
+    bucketCors,
+    bucketVersioning,
+    acls,
     async close() {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));

@@ -157,11 +157,19 @@ async function s3Copy(client, request, size, signal) {
     throw error;
   }
 }
-async function editProperties(provider, connection, bucket, key, input) {
+async function editProperties(provider, connection, bucket, key, input, signal) {
   ensureKey(key, connection.provider === 's3' ? 1024 : 1023);
   const patch = validatePatch(input);
   const info = await provider.objectInfo(connection, bucket, key);
   if (!sameEtag(info.etag, patch.etag)) throw new Error('对象已变化，请刷新属性后再保存');
+  signal?.throwIfAborted();
+  const permissions = await require('./object-features.cjs').objectAcl(
+    provider,
+    connection,
+    bucket,
+    key,
+  );
+  if (!sameEtag(permissions.etag, patch.etag)) throw new Error('对象已变化，请刷新属性后再保存');
   const classes =
     connection.provider === 's3'
       ? [
@@ -195,14 +203,17 @@ async function editProperties(provider, connection, bucket, key, input) {
         Expires: patch.expires ? new Date(patch.expires) : undefined,
         StorageClass:
           patch.storageClass || (info.storageClass === 'Standard' ? 'STANDARD' : info.storageClass),
+        ...require('./object-features.cjs').grantHeaders(permissions),
       },
       info.size,
+      signal,
     );
   } else {
     const sdk = provider.client(connection, bucket);
     const headers = {
       'x-oss-copy-source-if-match': info.etag,
       'x-oss-metadata-directive': 'REPLACE',
+      'x-oss-object-acl': permissions.acl,
     };
     for (const [field, header] of Object.entries({
       contentType: 'Content-Type',
@@ -397,4 +408,5 @@ module.exports = {
   restoreVersion,
   restoreArchive,
   s3Copy,
+  sameEtag,
 };

@@ -2,7 +2,13 @@
 const OSS = require('ali-oss');
 const fs = require('node:fs/promises');
 const { Readable } = require('node:stream');
-const { dialog, shell } = require('electron');
+const { dialog, shell, Notification } = require('electron');
+Notification.prototype.show = function () {
+  fsSync.appendFileSync(
+    path.join(process.env.OSS_DESK_TEST_DATA, 'notifications.jsonl'),
+    JSON.stringify({ title: this.title, body: this.body }) + '\n',
+  );
+};
 const fsSync = require('node:fs');
 const path = require('node:path');
 const recordReveal = (filePath) =>
@@ -61,18 +67,25 @@ OSS.prototype.put = async (key, file) => {
 dialog.showOpenDialog = async (_window, options) => ({
   canceled: false,
   filePaths: [
-    ...(options.title === '导入连接'
-      ? [path.join(process.env.OSS_DESK_TEST_DATA, 'connections-backup.json')]
-      : [
-          path.join(
-            process.env.OSS_DESK_TEST_DATA,
-            options.properties.includes('openDirectory')
-              ? options.title === '选择下载目录'
-                ? 'downloads'
-                : 'upload-folder'
-              : 'upload-fixture.txt',
-          ),
-        ]),
+    ...(options.title.includes('PEM CA')
+      ? [path.join(process.env.OSS_DESK_TEST_DATA, 'custom-ca.pem')]
+      : options.title.includes('CLI 配置')
+        ? [
+            path.join(process.env.OSS_DESK_TEST_DATA, 'cli-credentials'),
+            path.join(process.env.OSS_DESK_TEST_DATA, 'cli-config'),
+          ]
+        : options.title === '导入连接'
+          ? [path.join(process.env.OSS_DESK_TEST_DATA, 'connections-backup.json')]
+          : [
+              path.join(
+                process.env.OSS_DESK_TEST_DATA,
+                options.properties.includes('openDirectory')
+                  ? options.title === '选择下载目录'
+                    ? 'downloads'
+                    : 'upload-folder'
+                  : 'upload-fixture.txt',
+              ),
+            ]),
   ],
 });
 dialog.showSaveDialog = async (_window, options) => ({
@@ -83,3 +96,4 @@ dialog.showSaveDialog = async (_window, options) => ({
   ),
 });
 require('../electron/main.cjs');
+require('electron').app.__stordockTestTasks = require('../electron/tasks.cjs').taskManager;

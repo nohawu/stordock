@@ -1,5 +1,5 @@
 import type { StorageBridge } from '../types';
-import { demo, demoConnection, DEMO_ID } from './demo';
+import { demo, demoConnection, DEMO_ID, demoFeature } from './demo';
 function native() {
   if (!window.ossDesk)
     throw new Error(
@@ -9,7 +9,12 @@ function native() {
 }
 const isDemo = (id: string) => id === DEMO_ID;
 export const storage: StorageBridge = {
-  feature: (action, input) => native().feature(action, input),
+  onFeatureProgress: (listener) => window.ossDesk?.onFeatureProgress?.(listener) || (() => {}),
+  feature: (action, input) =>
+    input?.connectionId === DEMO_ID ||
+    (typeof input?.planId === 'string' && input.planId.startsWith('demo-'))
+      ? demoFeature(action, input)
+      : native().feature(action, input),
   async connections() {
     return [demoConnection, ...(window.ossDesk ? await window.ossDesk.connections() : [])];
   },
@@ -24,10 +29,10 @@ export const storage: StorageBridge = {
     isDemo(id) ? demo.objectInfo(id, bucket, key) : native().objectInfo(id, bucket, key),
   signedUrl: (id, bucket, key, expires) => native().signedUrl(id, bucket, key, expires),
   pickUpload: (mode) => native().pickUpload(mode),
-  upload: (id, bucket, prefix, items, conflict) =>
+  upload: (id, bucket, prefix, items, conflict, defaults) =>
     isDemo(id)
-      ? demo.upload(id, bucket, prefix, items, conflict)
-      : native().upload(id, bucket, prefix, items, conflict),
+      ? demo.upload(id, bucket, prefix, items, conflict, defaults)
+      : native().upload(id, bucket, prefix, items, conflict, defaults),
   download: (id, bucket, objects) =>
     isDemo(id) ? demo.download(id, bucket, objects) : native().download(id, bucket, objects),
   createFolder: (id, bucket, prefix, name) =>

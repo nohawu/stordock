@@ -25,6 +25,7 @@ class CredentialRefresh {
         connection.credentialRefreshUrl,
         {
           timeout: 10000,
+          agent: require('./network.cjs').agents().httpsAgent,
           headers: connection.credentialRefreshToken
             ? { Authorization: `Bearer ${connection.credentialRefreshToken}` }
             : {},

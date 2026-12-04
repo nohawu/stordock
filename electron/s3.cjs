@@ -17,14 +17,10 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const { Readable } = require('node:stream');
-const { Agent: HttpAgent } = require('node:http');
-const { Agent: HttpsAgent } = require('node:https');
 const { AliyunProvider } = require('./oss.cjs');
-
-// Shared pools keep per-operation clients from creating unbounded idle socket pools.
-const httpAgent = new HttpAgent({ keepAlive: true, maxSockets: 32 });
-const httpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 32 });
+const { agents } = require('./network.cjs');
 function createS3Client(connection) {
+  const { httpAgent, httpsAgent } = agents();
   return new S3Client({
     endpoint: connection.endpoint,
     region: connection.region || 'us-east-1',
@@ -80,7 +76,7 @@ function adapter(connection, bucket, makeClient) {
         nextMarker: result.ContinuationToken,
       };
     },
-    async listV2(query = {}) {
+    async listV2(query = {}, options = {}) {
       const result = await sdk.send(
         new ListObjectsV2Command({
           Bucket,
@@ -89,6 +85,7 @@ function adapter(connection, bucket, makeClient) {
           MaxKeys: query['max-keys'],
           ContinuationToken: query['continuation-token'],
         }),
+        { abortSignal: options.signal },
       );
       return {
         objects: (result.Contents || []).map((o) => ({
@@ -107,6 +104,7 @@ function adapter(connection, bucket, makeClient) {
     async head(key, options = {}) {
       const result = await sdk.send(
         new HeadObjectCommand({ Bucket, Key: key, VersionId: options.versionId }),
+        { abortSignal: options.signal },
       );
       return {
         res: {
@@ -171,6 +169,8 @@ function adapter(connection, bucket, makeClient) {
           ContentEncoding: options.headers?.['Content-Encoding'],
           ContentLanguage: options.headers?.['Content-Language'],
           Metadata: options.meta,
+          StorageClass: options.headers?.['x-oss-storage-class'],
+          ACL: options.headers?.['x-oss-object-acl'],
           IfNoneMatch: options.headers?.['x-oss-forbid-overwrite'] === 'true' ? '*' : undefined,
           IfMatch: options.headers?.['If-Match'],
         }),
@@ -255,6 +255,8 @@ function adapter(connection, bucket, makeClient) {
               ContentEncoding: options.headers?.['Content-Encoding'],
               ContentLanguage: options.headers?.['Content-Language'],
               Metadata: options.meta,
+              StorageClass: options.headers?.['x-oss-storage-class'],
+              ACL: options.headers?.['x-oss-object-acl'],
             }),
             { abortSignal: options.signal },
           );

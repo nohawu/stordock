@@ -8,8 +8,10 @@ import type {
   StorageObject,
   Transfer,
   UploadItem,
+  ObjectInfo,
 } from '../types';
 import { folderNameError } from './objects';
+import { parseKeyValues } from './keyValues';
 import { DemoTasks } from './transfers';
 
 export const DEMO_ID = 'demo-studio';
@@ -33,7 +35,12 @@ export const secondLandscape = landscape
   .replace('A LITTLE ROOM TO BREATHE.', 'MAKE SPACE FOR NEW IDEAS.');
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const today = '2026-11-19T02:30:00Z';
-type DemoEntry = StorageObject & { content?: string; mime?: string };
+type DemoEntry = StorageObject & {
+  content?: string;
+  mime?: string;
+  properties?: Partial<ObjectInfo>;
+  tags?: Record<string, string>;
+};
 const file = (
   key: string,
   size: number,
@@ -185,6 +192,278 @@ const plans = new Map<
     targets: string[];
   }
 >();
+const textPlans = new Map<
+  string,
+  { bucket: string; key: string; etag: string; content: string; expires: number }
+>();
+const batchPlans = new Map<
+  string,
+  {
+    bucket: string;
+    entries: { key: string; etag?: string }[];
+    change: Record<string, unknown>;
+    cancelled: boolean;
+    expires: number;
+  }
+>();
+export async function demoFeature<T>(
+  action: string,
+  input: Record<string, unknown> = {},
+): Promise<T> {
+  if (action === 'object:cancel-stats') return undefined as T;
+  if (action === 'object:folder-stats') {
+    const entries = (data[String(input.bucket)] || []).filter((item) =>
+      item.key.startsWith(String(input.prefix)),
+    );
+    const files = entries.filter((item) => item.kind === 'file');
+    return {
+      scanned: entries.length,
+      count: files.length,
+      size: files.reduce((sum, item) => sum + item.size, 0),
+    } as T;
+  }
+  if (action === 'object:new-text') {
+    const bucket = String(input.bucket),
+      key = String(input.key),
+      content = input.content;
+    if (
+      !data[bucket] ||
+      !key ||
+      key.endsWith('/') ||
+      key.startsWith('/') ||
+      /[\\\x00-\x1f]/.test(key) ||
+      key.split('/').some((part) => part === '.' || part === '..') ||
+      typeof content !== 'string' ||
+      new TextEncoder().encode(content).length > 1048576
+    )
+      throw new Error('新建文本参数无效');
+    if (data[bucket].some((item) => item.key === key)) throw new Error('同名文件已存在，禁止覆盖');
+    const previous = [...data[bucket]];
+    const entry = file(
+      key,
+      new TextEncoder().encode(content).length,
+      content,
+      'text/plain',
+      new Date().toISOString(),
+    );
+    entry.etag = `DEMO-${crypto.randomUUID()}`;
+    ensureDemoFolders(bucket, key);
+    data[bucket].push(entry);
+    try {
+      persist();
+    } catch (error) {
+      data[bucket] = previous;
+      throw error;
+    }
+    return { created: true } as T;
+  }
+  if (action === 'object:prepare-batch') {
+    const bucket = String(input.bucket),
+      change = input.change as Record<string, unknown>;
+    if (!change || !['properties', 'tags', 'storage'].includes(String(change.kind)))
+      throw new Error('修改类型无效');
+    if (change.kind === 'tags') parseKeyValues(JSON.stringify(change.values), 'tags');
+    if (change.kind === 'properties' && (!change.patch || !Object.keys(change.patch).length))
+      throw new Error('请至少设置一个有效属性');
+    const entries = selectedEntries(bucket, input.objects as StorageObject[]).filter(
+      (item) => item.kind === 'file',
+    );
+    if (!entries.length) throw new Error('所选范围没有可修改的文件');
+    const id = `demo-batch-${crypto.randomUUID()}`;
+    batchPlans.set(id, {
+      bucket,
+      entries: entries.map((item) => ({ key: item.key, etag: item.etag })),
+      change,
+      cancelled: false,
+      expires: Date.now() + 600000,
+    });
+    return {
+      id,
+      count: entries.length,
+      size: entries.reduce((sum, item) => sum + item.size, 0),
+    } as T;
+  }
+  if (action === 'object:cancel-batch') {
+    const plan = batchPlans.get(String(input.planId));
+    if (plan) plan.cancelled = true;
+    return undefined as T;
+  }
+  if (action === 'object:batch-edit') {
+    const plan = batchPlans.get(String(input.planId));
+    if (!plan || plan.expires < Date.now() || input.confirmation !== '批量修改')
+      throw new Error('修改确认已过期');
+    const result = { completed: 0, failed: 0, cancelled: 0, remaining: 0 };
+    let index = 0;
+    try {
+      for (const snapshot of plan.entries) {
+        if (plan.cancelled) break;
+        index++;
+        const task = await tasks.run(
+          { name: snapshot.key, bucket: plan.bucket, direction: 'edit', size: 0 },
+          async (signal) => {
+            signal.throwIfAborted();
+            const entry = data[plan.bucket]?.find((item) => item.key === snapshot.key);
+            if (!entry || entry.etag !== snapshot.etag) throw new Error('对象已变化，请重新预览');
+            const previous = { ...entry },
+              change = plan.change;
+            if (change.kind === 'tags')
+              entry.tags = {
+                ...(change.mode === 'merge' ? entry.tags : {}),
+                ...parseKeyValues(JSON.stringify(change.values), 'tags'),
+              };
+            else if (change.kind === 'storage') entry.storageClass = String(change.storageClass);
+            else {
+              const patch = change.patch as Partial<ObjectInfo>,
+                metadata =
+                  patch.metadata === undefined
+                    ? entry.properties?.metadata
+                    : change.mode === 'merge'
+                      ? { ...entry.properties?.metadata, ...patch.metadata }
+                      : patch.metadata;
+              entry.properties = { ...entry.properties, ...patch, metadata };
+            }
+            entry.etag = `DEMO-${crypto.randomUUID()}`;
+            try {
+              persist();
+            } catch (error) {
+              Object.assign(entry, previous);
+              throw error;
+            }
+          },
+        );
+        result[
+          task.status === 'completed'
+            ? 'completed'
+            : task.status === 'cancelled'
+              ? 'cancelled'
+              : 'failed'
+        ]++;
+      }
+    } finally {
+      batchPlans.delete(String(input.planId));
+    }
+    result.remaining = plan.entries.length - index;
+    return result as T;
+  }
+  if (action === 'object:save-text') {
+    const plan = textPlans.get(String(input.planId));
+    textPlans.delete(String(input.planId));
+    if (!plan || plan.expires < Date.now() || input.confirmation !== '保存')
+      throw new Error('保存确认已过期，请重新编辑');
+    const entry = data[plan.bucket]?.find((item) => item.key === plan.key);
+    if (!entry || entry.etag !== plan.etag) throw new Error('对象已变化，请刷新后重新编辑');
+    const previous = { ...entry };
+    entry.content = plan.content;
+    entry.size = new TextEncoder().encode(plan.content).length;
+    entry.etag = `DEMO-${crypto.randomUUID()}`;
+    entry.lastModified = new Date().toISOString();
+    try {
+      persist();
+    } catch (error) {
+      Object.assign(entry, previous);
+      throw error;
+    }
+    return { saved: true } as T;
+  }
+  const entry = data[String(input.bucket)]?.find((item) => item.key === input.key);
+  if (!entry) throw new Error('演示对象已不存在');
+  if (action === 'object:prepare-text') {
+    if (
+      entry.etag !== input.etag ||
+      typeof input.content !== 'string' ||
+      new TextEncoder().encode(input.content).length > 1024 * 1024 ||
+      entry.mime !== 'text/plain'
+    )
+      throw new Error('对象已变化或不是 1 MB 以内 UTF-8 文本');
+    for (const [id, plan] of textPlans) if (plan.expires < Date.now()) textPlans.delete(id);
+    if (textPlans.size >= 20) throw new Error('待确认文本过多，请先完成当前编辑');
+    const id = `demo-text-${crypto.randomUUID()}`;
+    textPlans.set(id, {
+      bucket: String(input.bucket),
+      key: entry.key,
+      etag: entry.etag!,
+      content: input.content,
+      expires: Date.now() + 600000,
+    });
+    return {
+      id,
+      beforeSize: entry.size,
+      afterSize: new TextEncoder().encode(input.content).length,
+    } as T;
+  }
+  if (action === 'object:preview-url') {
+    if (!entry.content?.startsWith('data:')) throw new Error('此演示对象没有可播放的本地内容');
+    return { url: entry.content } as T;
+  }
+  if (action === 'object:preview-range') {
+    if (
+      entry.mime !== 'text/plain' ||
+      typeof entry.content !== 'string' ||
+      !['head', 'tail'].includes(String(input.position))
+    )
+      throw new Error('请选择文本开头或末尾');
+    if (input.etag && input.etag !== entry.etag) throw new Error('对象已变化，请刷新预览');
+    const bytes = new TextEncoder().encode(entry.content),
+      start = input.position === 'tail' ? Math.max(0, bytes.length - 65536) : 0,
+      end = Math.min(bytes.length, start + 65536);
+    return {
+      kind: 'text',
+      content: new TextDecoder().decode(bytes.slice(start, end)),
+      size: entry.size,
+      range: { start, end: end - 1 },
+      etag: entry.etag,
+    } as T;
+  }
+  if (action === 'object:edit') {
+    const patch = input.patch as ObjectInfo;
+    if (!patch || patch.etag !== entry.etag) throw new Error('对象已变化，请刷新后重试');
+    const metadata = parseKeyValues(JSON.stringify(patch.metadata), 'metadata');
+    const previous = { ...entry };
+    const fields = [
+      'contentType',
+      'cacheControl',
+      'contentDisposition',
+      'contentEncoding',
+      'contentLanguage',
+      'expires',
+      'storageClass',
+    ] as const;
+    for (const field of fields)
+      if (
+        patch[field] !== undefined &&
+        (typeof patch[field] !== 'string' ||
+          /[^\x20-\x7e]/.test(patch[field]!) ||
+          patch[field]!.length > 2048)
+      )
+        throw new Error('HTTP 属性包含无效字符');
+    entry.properties = Object.fromEntries(fields.map((field) => [field, patch[field]]));
+    entry.properties.metadata = metadata;
+    entry.storageClass = patch.storageClass || entry.storageClass;
+    entry.etag = `DEMO-${crypto.randomUUID()}`;
+    try {
+      persist();
+    } catch (error) {
+      Object.assign(entry, previous);
+      throw error;
+    }
+    return undefined as T;
+  }
+  if (action === 'object:tags') {
+    if (input.values !== undefined) {
+      const values = parseKeyValues(JSON.stringify(input.values), 'tags');
+      const previous = entry.tags;
+      entry.tags = values;
+      try {
+        persist();
+      } catch (error) {
+        entry.tags = previous;
+        throw error;
+      }
+    }
+    return structuredClone(entry.tags || {}) as T;
+  }
+  throw new Error('此功能需要桌面客户端和真实云端连接；演示空间支持本地属性与标签编辑');
+}
 function selectedEntries(bucket: string, objects: StorageObject[]) {
   return data[bucket].filter((entry) =>
     objects.some(
@@ -226,14 +505,20 @@ export const demo: Pick<
     const entries = data[request.bucket] || [];
     const result = entries.filter((o) => {
       if (!o.key.startsWith(request.prefix) || o.key === request.prefix) return false;
-      if (request.query)
-        return o.kind === 'file' && o.key.toLowerCase().includes(request.query.toLowerCase());
+      if (request.matchMode === 'prefix')
+        return (
+          o.key.startsWith(request.prefix + (request.query || '')) &&
+          !o.key.slice(request.prefix.length).replace(/\/$/, '').includes('/')
+        );
+      if (request.query) return o.key.toLowerCase().includes(request.query.toLowerCase());
       return !o.key.slice(request.prefix.length).replace(/\/$/, '').includes('/');
     });
     return {
       objects: result.map(({ content: _, mime: __, ...o }) => ({
         ...o,
-        name: request.query ? o.key.slice(request.prefix.length) : o.name,
+        name: request.query
+          ? o.key.slice(request.prefix.length).replace(o.kind === 'folder' ? /\/$/ : /$^/, '')
+          : o.name,
       })),
       scanned: entries.length,
     };
@@ -250,7 +535,25 @@ export const demo: Pick<
         size: entry.size,
       };
     if (entry.content !== undefined && entry.mime === 'text/plain')
-      return { kind: 'text', content: entry.content, size: entry.size };
+      return entry.size > 1024 * 1024
+        ? { kind: 'large-text', size: entry.size, etag: entry.etag }
+        : { kind: 'text', content: entry.content, size: entry.size, etag: entry.etag };
+    if (
+      entry.content?.startsWith('data:') &&
+      (entry.mime?.startsWith('audio/') ||
+        entry.mime?.startsWith('video/') ||
+        entry.mime === 'application/pdf')
+    )
+      return {
+        kind:
+          entry.mime === 'application/pdf'
+            ? 'pdf'
+            : entry.mime.startsWith('audio/')
+              ? 'audio'
+              : 'video',
+        size: entry.size,
+        etag: entry.etag,
+      };
     return { kind: 'unsupported', size: entry.size };
   },
   async objectInfo(_id, bucket, key) {
@@ -263,6 +566,7 @@ export const demo: Pick<
       storageClass: entry.storageClass,
       contentType: entry.mime,
       metadata: {},
+      ...entry.properties,
     };
   },
   async createFolder(_id, bucket, prefix, name) {
@@ -273,7 +577,7 @@ export const demo: Pick<
     data[bucket].push(folder(key));
     persist();
   },
-  async upload(_id, bucket, prefix, items, conflict = 'reject') {
+  async upload(_id, bucket, prefix, items, conflict = 'reject', defaults) {
     const summary = { completed: 0, failed: 0, skipped: 0, cancelled: 0 };
     for (const item of items) {
       const result = await tasks.run(
@@ -338,6 +642,10 @@ export const demo: Pick<
             textFile ? 'text/plain' : mime,
             new Date().toISOString(),
           );
+          entry.etag = `DEMO-${crypto.randomUUID()}`;
+          if (defaults?.storageClass) entry.storageClass = defaults.storageClass;
+          if (defaults)
+            entry.properties = { cacheControl: defaults.cacheControl, metadata: defaults.metadata };
           const previous = [...data[bucket]];
           data[bucket] = data[bucket].filter((object) => object.key !== key);
           ensureDemoFolders(bucket, key);

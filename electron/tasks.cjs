@@ -62,11 +62,11 @@ class TransferManager {
     for (const row of rows) {
       if (
         !row?.metadata?.id ||
-        !['upload', 'download', 'copy', 'move', 'delete'].includes(row.metadata.direction)
+        !['upload', 'download', 'copy', 'move', 'delete', 'edit'].includes(row.metadata.direction)
       )
         continue;
       const metadata = { ...row.metadata, speed: 0, remaining: undefined };
-      metadata.canRetry = !!row.descriptor;
+      metadata.canRetry = row.metadata.canRetry !== false && !!row.descriptor;
       if (unfinished(metadata.status)) {
         metadata.status = row.descriptor ? 'paused' : 'failed';
         metadata.error = row.descriptor ? undefined : '此任务无法恢复，请重新操作';
@@ -197,6 +197,7 @@ class TransferManager {
       if (this.records.size <= 200) break;
       if (
         !unfinished(item.metadata.status) &&
+        !(item.metadata.status === 'failed' && item.descriptor?.item?.clipboard) &&
         !item.descriptor?.state?.checkpoint &&
         !item.descriptor?.state?.temporary
       )
@@ -333,6 +334,34 @@ class TransferManager {
       }
     }
     return this.run(task.metadata, task.worker, task.emit, task);
+  }
+  async batch(action) {
+    if (!['pause-all', 'resume-all', 'retry-failed'].includes(action))
+      throw new Error('批量任务操作无效');
+    const tasks = [...this.records.values()].filter(({ metadata: t, worker, descriptor }) =>
+      action === 'pause-all'
+        ? ['queued', 'running'].includes(t.status) &&
+          t.canPause !== false &&
+          ['upload', 'download'].includes(t.direction)
+        : t.status === (action === 'resume-all' ? 'paused' : 'failed') &&
+          t.canRetry !== false &&
+          (worker || descriptor),
+    );
+    const results = await Promise.allSettled(
+      tasks.map((task) =>
+        action === 'pause-all' ? this.pause(task.metadata.id) : this.retry(task.metadata.id),
+      ),
+    );
+    return {
+      count: tasks.length,
+      errors: results.flatMap((result) =>
+        result.status === 'rejected'
+          ? [result.reason?.message || '任务操作失败']
+          : result.value?.status === 'failed'
+            ? [result.value.error || '任务执行失败']
+            : [],
+      ),
+    };
   }
   async clear() {
     for (const [id, task] of this.records)

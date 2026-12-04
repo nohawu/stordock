@@ -424,7 +424,7 @@ describe('S3 protocol through the actual AWS SDK and a local HTTP endpoint', () 
     expect(
       server.requests.find((r: any) => r.method === 'GET' && r.path.endsWith('/hello.json')).headers
         .range,
-    ).toBe('bytes=0-1048576');
+    ).toBe(`bytes=0-${server.objects.get('hello.json').length - 1}`);
   });
   it('creates folders, uploads, refuses overwrites and streams exact download bytes', async () => {
     const { server, connection, provider } = await fixture();

@@ -3,6 +3,9 @@ node_modules/
 dist/
 release/
 test-results/
+.desktop-smoke/
+public/pdf-assets/
+.openidea/
 playwright-report/
 build/
 *.tsbuildinfo
