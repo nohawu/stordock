@@ -1,17 +1,31 @@
 const fs = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { safeFilename, ensureKey } = require('./core.cjs');
-const { prepareOperation } = require('./operations.cjs');
-const advanced = require('./advanced.cjs');
-const archives = require('./archives.cjs');
-const { executeMigration } = require('./migration.cjs');
-const { prepareSync, executeSync } = require('./sync.cjs');
 const { taskManager } = require('./tasks.cjs');
-const buckets = require('./buckets.cjs');
-const cliConfig = require('./cli-config.cjs');
-const objectFeatures = require('./object-features.cjs');
-const management = require('./object-management.cjs');
-const { createHash } = require('node:crypto');
+const { clearClientCaches } = require('./providers.cjs');
+
+const lazy = (mod) => {
+  let cached;
+  return new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        if (!cached) cached = require(mod);
+        return cached[prop];
+      },
+    },
+  );
+};
+const advanced = lazy('./advanced.cjs');
+const archives = lazy('./archives.cjs');
+const buckets = lazy('./buckets.cjs');
+const cliConfig = lazy('./cli-config.cjs');
+const objectFeatures = lazy('./object-features.cjs');
+const management = lazy('./object-management.cjs');
+const prepareOperation = (...args) => require('./operations.cjs').prepareOperation(...args);
+const executeMigration = (...args) => require('./migration.cjs').executeMigration(...args);
+const prepareSync = (...args) => require('./sync.cjs').prepareSync(...args);
+const executeSync = (...args) => require('./sync.cjs').executeSync(...args);
 function snapshot(value) {
   const canonical = (value) =>
     Array.isArray(value)
@@ -211,6 +225,15 @@ function setupFeatures(handle, context) {
       case 'object:preview-url': {
         const { connection } = await remote(input);
         return media.issue(connection, input.bucket, input.key);
+      }
+      case 'object:preview-zip': {
+        const { connection, provider } = await remote(input);
+        return require('./zip-preview.cjs').previewZip(
+          provider,
+          connection,
+          input.bucket,
+          input.key,
+        );
       }
       case 'object:thumbnail': {
         const { connection } = await remote(input);
@@ -500,6 +523,22 @@ function setupFeatures(handle, context) {
       }
       case 'settings:network':
         return input.save === true ? network.save(input) : network.public();
+      case 'settings:proxy-profiles': {
+        if (input.action === 'save') {
+          const result = await network.saveProfile(input.profile || input);
+          clearClientCaches();
+          return result;
+        }
+        if (input.action === 'delete') {
+          const result = await network.deleteProfile(input.id);
+          clearClientCaches();
+          return result;
+        }
+        if (input.action === 'test') {
+          return network.testProfile(input.profile || input);
+        }
+        return { profiles: network.listProfiles() };
+      }
       case 'settings:preferences':
         return input.save === true ? notifications.save(input) : notifications.public();
       case 'settings:pick-ca': {

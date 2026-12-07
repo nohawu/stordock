@@ -7,9 +7,10 @@ import { UpdateControls } from './UpdateControls';
 import { storage } from '../lib/storage';
 import { setLocale, useLocale, type Locale } from '../i18n';
 
-type SettingsSection = 'general' | 'browsing' | 'network' | 'about';
+export type SettingsSection = 'general' | 'browsing' | 'network' | 'about';
 
 export function SettingsDialog({
+  initialSection = 'general',
   theme,
   onThemeChange,
   compact,
@@ -18,6 +19,7 @@ export function SettingsDialog({
   onAutoLoadChange,
   onClose,
 }: {
+  initialSection?: SettingsSection;
   theme: 'light' | 'dark' | 'system';
   onThemeChange(theme: 'light' | 'dark' | 'system'): void;
   compact: boolean;
@@ -26,10 +28,11 @@ export function SettingsDialog({
   onAutoLoadChange(autoLoad: boolean): void;
   onClose(): void;
 }) {
-  const [section, setSection] = useState<SettingsSection>('general');
+  const [section, setSection] = useState<SettingsSection>(initialSection);
   const locale = useLocale();
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [notificationsSupported, setNotificationsSupported] = useState(false);
+  const [minimizeToTray, setMinimizeToTray] = useState(false);
   const [prefBusy, setPrefBusy] = useState(false);
   const [prefError, setPrefError] = useState('');
 
@@ -40,11 +43,13 @@ export function SettingsDialog({
       .feature<{
         notifications: boolean;
         notificationsSupported: boolean;
+        minimizeToTray?: boolean;
       }>('settings:preferences')
       .then((value) => {
         if (alive) {
           setNotificationsEnabled(value.notifications);
           setNotificationsSupported(value.notificationsSupported);
+          setMinimizeToTray(value.minimizeToTray === true);
         }
       })
       .catch((error) => {
@@ -55,7 +60,11 @@ export function SettingsDialog({
     };
   }, []);
 
-  async function savePreference(input: { locale?: Locale; notifications?: boolean }) {
+  async function savePreference(input: {
+    locale?: Locale;
+    notifications?: boolean;
+    minimizeToTray?: boolean;
+  }) {
     setPrefBusy(true);
     setPrefError('');
     try {
@@ -66,6 +75,7 @@ export function SettingsDialog({
         });
       if (input.locale) setLocale(input.locale);
       if (input.notifications !== undefined) setNotificationsEnabled(input.notifications);
+      if (input.minimizeToTray !== undefined) setMinimizeToTray(input.minimizeToTray);
     } catch (error) {
       setPrefError(error instanceof Error ? error.message : '偏好设置保存失败');
     } finally {
@@ -204,6 +214,28 @@ export function SettingsDialog({
                   <span />
                 </button>
               </div>
+              {window.ossDesk && (
+                <div className="settings-row">
+                  <div>
+                    <strong>{i18nText('关闭窗口时最小化到托盘')}</strong>
+                    <small>{i18nText('保持后台传输并在系统托盘驻留，右键托盘图标可退出')}</small>
+                  </div>
+                  <button
+                    className={`toggle ${minimizeToTray ? 'on' : ''}`}
+                    role="switch"
+                    aria-label={i18nText('关闭窗口时最小化到托盘')}
+                    aria-checked={minimizeToTray}
+                    disabled={prefBusy}
+                    onClick={() =>
+                      void savePreference({
+                        minimizeToTray: !minimizeToTray,
+                      })
+                    }
+                  >
+                    <span />
+                  </button>
+                </div>
+              )}
             </>
           )}
           {section === 'network' && <NetworkPreferences inline />}
@@ -213,7 +245,7 @@ export function SettingsDialog({
               <div className="settings-about">
                 <Box size={25} />
                 <strong>
-                  StorDock <span>0.6.0</span>
+                  StorDock <span>1.0.0</span>
                 </strong>
                 <p>
                   {i18nText('一个简单、专注的对象存储工作空间。')}

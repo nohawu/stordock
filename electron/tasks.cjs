@@ -204,12 +204,14 @@ class TransferManager {
         this.records.delete(id);
     }
     let lastSample = Date.now(),
-      lastBytes = 0;
+      lastBytes = 0,
+      lastSaveAt = 0;
     const report = (patch) => {
+      const previousStatus = task.metadata.status;
       task.metadata = { ...task.metadata, ...patch };
+      const now = Date.now();
       if (patch.transferred !== undefined) {
-        const now = Date.now(),
-          elapsed = now - lastSample;
+        const elapsed = now - lastSample;
         if (patch.transferred < lastBytes) {
           lastBytes = patch.transferred;
           lastSample = now;
@@ -228,7 +230,17 @@ class TransferManager {
         task.metadata.remaining = undefined;
       }
       task.emit({ ...task.metadata });
-      this.scheduleSave();
+      const immediate =
+        patch.status !== undefined ||
+        task.metadata.status !== previousStatus ||
+        patch.error !== undefined ||
+        patch.attempt !== undefined ||
+        patch.progress === 100 ||
+        !active(task.metadata.status);
+      if (immediate || now - lastSaveAt >= 1500) {
+        lastSaveAt = now;
+        this.scheduleSave();
+      }
     };
     const context = {
       state: task.descriptor?.state || {},

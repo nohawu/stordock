@@ -23,7 +23,7 @@ async function launch() {
   app = await electron.launch({ args: ['tests/desktop-entry.cjs'], env, timeout: 60000 });
   const page = await app.firstWindow();
   page.setDefaultTimeout(15000);
-  await page.waitForSelector('.file-list-area');
+  await page.waitForSelector('.topbar');
   return page;
 }
 try {

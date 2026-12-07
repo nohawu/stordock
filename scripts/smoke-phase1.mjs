@@ -55,7 +55,7 @@ try {
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.waitForSelector('.file-list-area');
+  await page.waitForSelector('.topbar');
   const connection = await page.evaluate(
     (endpoint) =>
       window.ossDesk.saveConnection({

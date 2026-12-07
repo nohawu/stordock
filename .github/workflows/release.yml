@@ -1,15 +1,27 @@
-name: Build release artifacts
+name: Release & Distribute
+
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      draft:
+        description: 'Create as draft release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
 jobs:
   build:
+    name: Build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
     env:
       CSC_LINK: ${{ secrets.CSC_LINK }}
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -23,6 +35,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm run format:check
       - run: npm test
       - run: npm run dist -- --publish never
       - uses: actions/upload-artifact@v4
@@ -34,6 +47,43 @@ jobs:
             release/*.zip
             release/*.AppImage
             release/*.deb
-            release/*.yml
+            release/latest*.yml
             release/*.blockmap
           if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Generate SHA256 checksums
+        working-directory: release-artifacts
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(*.exe *.dmg *.zip *.AppImage *.deb)
+          if [ ${#files[@]} -gt 0 ]; then
+            sha256sum "${files[@]}" > SHA256SUMS.txt
+          fi
+          ls -lh
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IS_DRAFT: ${{ inputs.draft == true }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            ARGS=(--verify-tag --generate-notes --title "StorDock $TAG")
+            if [ "$IS_DRAFT" = "true" ]; then
+              ARGS+=(--draft)
+            fi
+            gh release create "$TAG" release-artifacts/* "${ARGS[@]}"
+          fi

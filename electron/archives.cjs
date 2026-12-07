@@ -15,10 +15,23 @@ function configuration(connection) {
     accessKeySecret,
     stsToken,
     credentialRefreshToken,
+    proxyPassword,
     remember,
+    proxy,
     ...config
   } = connection;
-  return config;
+  return {
+    ...config,
+    ...(proxy && proxy.mode !== 'inherit'
+      ? {
+          proxy: {
+            mode: proxy.mode,
+            ...(proxy.proxyUrl ? { proxyUrl: proxy.proxyUrl } : {}),
+            ...(proxy.username ? { username: proxy.username } : {}),
+          },
+        }
+      : {}),
+  };
 }
 function encrypt(connections, password) {
   if (typeof password !== 'string' || password.length < 12 || password.length > 1024)
@@ -66,6 +79,14 @@ function inspect(input, password) {
     const config = configuration(row);
     const validated = validateConnection({
       ...config,
+      ...(config.proxy
+        ? {
+            proxy: {
+              ...config.proxy,
+              password: encrypted ? row.proxyPassword || '' : '',
+            },
+          }
+        : {}),
       id: randomUUID(),
       accessKeyId: config.accessKeyId || 'configure-later',
       accessKeySecret: encrypted ? row.accessKeySecret : 'configure-later',

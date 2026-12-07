@@ -19,9 +19,27 @@ const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const { Readable } = require('node:stream');
 const { AliyunProvider } = require('./oss.cjs');
 const { agents } = require('./network.cjs');
+const s3ClientCache = new Map();
+const MAX_S3_CLIENTS = 32;
+function clearS3ClientCache() {
+  for (const instance of s3ClientCache.values()) {
+    try {
+      instance.destroy();
+    } catch {}
+  }
+  s3ClientCache.clear();
+}
 function createS3Client(connection) {
-  const { httpAgent, httpsAgent } = agents();
-  return new S3Client({
+  const agentSet = agents(connection);
+  const { httpAgent, httpsAgent } = agentSet;
+  const cacheKey = `${connection.endpoint || ''}\0${connection.region || 'us-east-1'}\0${connection.accessKeyId || ''}\0${connection.accessKeySecret || ''}\0${connection.stsToken || ''}\0${connection.forcePathStyle !== false ? 1 : 0}\0${agentSet.id || ''}`;
+  const cached = s3ClientCache.get(cacheKey);
+  if (cached) {
+    s3ClientCache.delete(cacheKey);
+    s3ClientCache.set(cacheKey, cached);
+    return cached;
+  }
+  const instance = new S3Client({
     endpoint: connection.endpoint,
     region: connection.region || 'us-east-1',
     credentials: {
@@ -37,6 +55,16 @@ function createS3Client(connection) {
     responseChecksumValidation: 'WHEN_REQUIRED',
     requestHandler: { httpAgent, httpsAgent, connectionTimeout: 10000, socketTimeout: 120000 },
   });
+  s3ClientCache.set(cacheKey, instance);
+  while (s3ClientCache.size > MAX_S3_CLIENTS) {
+    const oldestKey = s3ClientCache.keys().next().value;
+    const oldest = s3ClientCache.get(oldestKey);
+    s3ClientCache.delete(oldestKey);
+    try {
+      oldest?.destroy();
+    } catch {}
+  }
+  return instance;
 }
 function contentType(key) {
   const extension = key.split('.').pop().toLowerCase();
@@ -375,4 +403,4 @@ class S3Provider extends AliyunProvider {
     this.s3Client = makeClient;
   }
 }
-module.exports = { S3Provider, createS3Client };
+module.exports = { S3Provider, createS3Client, clearS3ClientCache };

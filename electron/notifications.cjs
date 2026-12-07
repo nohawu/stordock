@@ -2,7 +2,7 @@ const { JsonStore } = require('./settings-store.cjs');
 class BatchNotifications {
   constructor(directory, { supported = () => true, focused = () => true, show = () => {} } = {}) {
     this.store = new JsonStore(directory, 'preferences.json');
-    this.value = { notifications: true, locale: 'zh-CN' };
+    this.value = { notifications: true, locale: 'zh-CN', minimizeToTray: false };
     this.supported = supported;
     this.focused = focused;
     this.show = show;
@@ -12,6 +12,7 @@ class BatchNotifications {
     this.value = {
       notifications: saved.notifications !== false,
       locale: saved.locale === 'en-US' ? 'en-US' : 'zh-CN',
+      minimizeToTray: saved.minimizeToTray === true,
     };
     return this.public();
   }
@@ -24,10 +25,13 @@ class BatchNotifications {
         throw new Error('通知设置无效');
       if (input.locale !== undefined && !['zh-CN', 'en-US'].includes(input.locale))
         throw new Error('语言设置无效');
+      if (input.minimizeToTray !== undefined && typeof input.minimizeToTray !== 'boolean')
+        throw new Error('托盘设置无效');
       const next = {
         ...this.value,
         ...(input.notifications === undefined ? {} : { notifications: input.notifications }),
         ...(input.locale === undefined ? {} : { locale: input.locale }),
+        ...(input.minimizeToTray === undefined ? {} : { minimizeToTray: input.minimizeToTray }),
       };
       await this.store.write(next);
       this.value = next;

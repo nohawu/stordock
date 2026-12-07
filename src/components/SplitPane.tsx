@@ -14,18 +14,18 @@ import {
 } from 'lucide-react';
 import { storage } from '../lib/storage';
 import { dateLabel, formatBytes, sortObjects } from '../lib/objects';
-import { tabLabel, type WorkspaceTab } from '../lib/workspace';
+import {
+  objectDragType,
+  tabLabel,
+  type ObjectDragSource,
+  type WorkspaceTab,
+} from '../lib/workspace';
 import type { Connection, Preview, StorageObject } from '../types';
 import { ObjectIcon } from './ObjectIcon';
 import { PreviewPanel } from './PreviewPanel';
 import { Modal } from './Modal';
 import { useVirtualizer } from '@tanstack/react-virtual';
-export const objectDragType = 'application/x-stordock-objects';
-export type ObjectDragSource = {
-  connectionId: string;
-  bucket: string;
-  objects: StorageObject[];
-};
+export { objectDragType, type ObjectDragSource };
 export function SplitPane({
   tab,
   tabs,

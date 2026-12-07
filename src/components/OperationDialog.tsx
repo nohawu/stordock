@@ -43,12 +43,12 @@ export function OperationDialog({
   const [targetBucket, setTargetBucket] = useState(context.destination?.bucket || bucket);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [buckets, setBuckets] = useState<string[]>([]);
-  const canMigrate = connectionId !== 'demo-studio' && ['copy', 'move'].includes(operation);
+  const canMigrate = ['copy', 'move'].includes(operation);
   useEffect(() => {
     if (canMigrate)
       void storage
         .connections()
-        .then((items) => setConnections(items.filter((item) => item.id !== 'demo-studio')))
+        .then(setConnections)
         .catch(() => {});
   }, []);
   useEffect(() => {

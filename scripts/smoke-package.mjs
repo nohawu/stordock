@@ -17,11 +17,10 @@ const app = await electron.launch({
 });
 try {
   const page = await app.firstWindow();
-  await expect(
-    page.getByRole('button', { name: 'cover-landscape.svg', exact: true }),
-  ).toBeVisible();
-  await page.getByRole('button', { name: 'cover-landscape.svg', exact: true }).dblclick();
-  await expect(page.locator('.image-preview img')).toBeVisible();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await expect(page.getByRole('heading', { name: '连接你的云端空间' })).toBeVisible();
+  await expect(page.locator('.topbar-new-connection')).toBeVisible();
   const state = await app.evaluate(({ app }) => ({ packaged: app.isPackaged }));
   if (!state.packaged) throw new Error('Expected a packaged application');
   if (!(await page.evaluate(() => !!window.ossDesk)))
@@ -34,25 +33,18 @@ try {
   await page.evaluate(() =>
     window.ossDesk.feature('settings:network', { mode: 'direct', caPath: '', save: true }),
   );
-  await page.evaluate(() =>
-    Object.defineProperty(navigator.clipboard, 'writeText', {
-      configurable: true,
-      value: () => Promise.reject(new Error('renderer clipboard denied')),
-    }),
-  );
-  await page.getByRole('button', { name: '复制对象路径', exact: true }).click();
-  await expect(page.getByRole('button', { name: '复制对象路径', exact: true })).toHaveAttribute(
-    'title',
-    '已复制',
-  );
+  const profiles = await page.evaluate(() => window.ossDesk.feature('settings:proxy-profiles'));
+  if (!Array.isArray(profiles.profiles)) throw new Error('Proxy profiles IPC failed');
+  await page.evaluate(() => window.ossDesk.writeClipboardText('stordock-1.0.0'));
   if (
     !(await app.evaluate(
-      async ({ clipboard }) => (await clipboard.readText()) === 'cover-landscape.svg',
+      async ({ clipboard }) => (await clipboard.readText()) === 'stordock-1.0.0',
     ))
   )
     throw new Error('Packaged native clipboard copy failed');
+  if (errors.length) throw new Error(`Page errors: ${errors.join('; ')}`);
   console.log(
-    'Packaged Windows executable passed: ASAR resources, app protocol, preload bridge, demo file list and image preview.',
+    'Packaged Windows executable passed: ASAR resources, app protocol, preload bridge, welcome workspace, network/proxy profiles, and native clipboard.',
   );
 } finally {
   await app.close();

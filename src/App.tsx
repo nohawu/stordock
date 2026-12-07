@@ -1,5 +1,7 @@
 import { t as i18nText } from './i18n/index';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -17,7 +19,6 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
-  Box,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -70,7 +71,6 @@ import type {
   UploadDefaults,
 } from './types';
 import { storage } from './lib/storage';
-import { demoConnection, demoThumbnail, DEMO_ID } from './lib/demo';
 import {
   dateLabel,
   folderNameError,
@@ -82,35 +82,28 @@ import {
 import { objectAddress, markdownLink } from './lib/addresses';
 import { readLayout, fitLayout, defaultLayout } from './lib/layout';
 import { ResizeHandle } from './components/ResizeHandle';
-import { BucketDialog } from './components/BucketDialog';
-import { BucketSettingsDialog } from './components/BucketSettingsDialog';
 import { Thumbnail } from './components/Thumbnail';
-import { ConnectionDialog } from './components/ConnectionDialog';
 import { Modal } from './components/Modal';
 import { ObjectIcon } from './components/ObjectIcon';
 import { PreviewPanel } from './components/PreviewPanel';
-import { Transfers } from './components/Transfers';
-import { OperationDialog, type OperationContext } from './components/OperationDialog';
-import { UploadDialog, type UploadContext } from './components/UploadDialog';
+import type { OperationContext } from './components/OperationDialog';
+import type { UploadContext } from './components/UploadDialog';
 import { isActiveTransfer } from './lib/transfers';
 import { readDroppedItems } from './lib/drop';
 import { DirectoryTree } from './components/DirectoryTree';
 import { copyText } from './lib/clipboard';
-import { ShareDialog, type ShareContext } from './components/ShareDialog';
-import { ObjectToolsDialog } from './components/ObjectToolsDialog';
-import { SyncDialog } from './components/SyncDialog';
-import { ConnectionToolsDialog } from './components/ConnectionToolsDialog';
-import { SettingsDialog } from './components/SettingsDialog';
+import type { ShareContext } from './components/ShareDialog';
 import {
   readWorkspace,
   saveWorkspace,
   newTabId,
   duplicateTab,
   tabLabel,
+  objectDragType,
+  type ObjectDragSource,
   type WorkspaceTab,
   type Bookmark,
 } from './lib/workspace';
-import { SplitPane, objectDragType, type ObjectDragSource } from './components/SplitPane';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { matchesFilters } from './lib/filters';
 import { ActiveFilterBar, AdvancedFilters } from './components/AdvancedFilters';
@@ -120,28 +113,65 @@ import {
   readColumns,
   type ColumnId,
 } from './components/ColumnsControl';
-import { NewFileDialog } from './components/NewFileDialog';
-import { BatchEditDialog } from './components/BatchEditDialog';
 import { useLocale, setLocale } from './i18n';
-const initialTab: WorkspaceTab = {
-  id: newTabId(),
-  connectionId: DEMO_ID,
-  bucket: 'studio-assets',
-  region: 'cn-hangzhou',
-  prefix: '',
-  query: '',
-  searchMode: 'loaded',
-  searchQuery: '',
-  filter: 'all',
-  sort: {
-    field: 'name',
-    ascending: true,
-  },
-  selection: [],
-  anchor: '',
-  scrollTop: 0,
-  history: [''],
-  position: 0,
+
+import { StatusBar } from './components/StatusBar';
+import { TabContextMenu } from './components/TabContextMenu';
+import { ObjectContextMenu, type ObjectContextMenuState } from './components/ObjectContextMenu';
+import { ProviderIcon, detectConnectionBrand } from './components/ProviderIcon';
+import type { SettingsSection } from './components/SettingsDialog';
+
+const HelpDialog = lazy(() =>
+  import('./components/HelpDialog').then((m) => ({ default: m.HelpDialog })),
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const BucketDialog = lazy(() =>
+  import('./components/BucketDialog').then((m) => ({ default: m.BucketDialog })),
+);
+const BucketSettingsDialog = lazy(() =>
+  import('./components/BucketSettingsDialog').then((m) => ({ default: m.BucketSettingsDialog })),
+);
+const ConnectionDialog = lazy(() =>
+  import('./components/ConnectionDialog').then((m) => ({ default: m.ConnectionDialog })),
+);
+const ConnectionToolsDialog = lazy(() =>
+  import('./components/ConnectionToolsDialog').then((m) => ({ default: m.ConnectionToolsDialog })),
+);
+const ObjectToolsDialog = lazy(() =>
+  import('./components/ObjectToolsDialog').then((m) => ({ default: m.ObjectToolsDialog })),
+);
+const OperationDialog = lazy(() =>
+  import('./components/OperationDialog').then((m) => ({ default: m.OperationDialog })),
+);
+const UploadDialog = lazy(() =>
+  import('./components/UploadDialog').then((m) => ({ default: m.UploadDialog })),
+);
+const ShareDialog = lazy(() =>
+  import('./components/ShareDialog').then((m) => ({ default: m.ShareDialog })),
+);
+const SyncDialog = lazy(() =>
+  import('./components/SyncDialog').then((m) => ({ default: m.SyncDialog })),
+);
+const SettingsDialog = lazy(() =>
+  import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })),
+);
+const NewFileDialog = lazy(() =>
+  import('./components/NewFileDialog').then((m) => ({ default: m.NewFileDialog })),
+);
+const BatchEditDialog = lazy(() =>
+  import('./components/BatchEditDialog').then((m) => ({ default: m.BatchEditDialog })),
+);
+const Transfers = lazy(() =>
+  import('./components/Transfers').then((m) => ({ default: m.Transfers })),
+);
+const SplitPane = lazy(() =>
+  import('./components/SplitPane').then((m) => ({ default: m.SplitPane })),
+);
+const defaultSort: WorkspaceTab['sort'] = {
+  field: 'name',
+  ascending: true,
 };
 const errorMessage = (e: unknown) =>
   e instanceof Error
@@ -158,12 +188,12 @@ export default function App() {
         .then((value) => setLocale(value.locale))
         .catch(() => {});
   }, []);
-  const [connections, setConnections] = useState<Connection[]>([demoConnection]);
+  const [connections, setConnections] = useState<Connection[]>([]);
   const [bucketMap, setBucketMap] = useState<Record<string, Bucket[]>>({});
-  const [expanded, setExpanded] = useState(new Set([DEMO_ID]));
+  const [expanded, setExpanded] = useState(() => new Set<string>());
   const [bucketLoading, setBucketLoading] = useState<string>();
   const [connectionQuery, setConnectionQuery] = useState('');
-  const [restored] = useState(() => readWorkspace(initialTab));
+  const [restored] = useState(() => readWorkspace());
   const [tabs, setTabs] = useState<WorkspaceTab[]>(restored.tabs);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>(restored.bookmarks);
   const [activeId, setActiveId] = useState(restored.activeId);
@@ -175,13 +205,6 @@ export default function App() {
   });
   const [focusedPane, setFocusedPane] = useState<'left' | 'right'>('left');
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number }>();
-  const [copySubmenu, setCopySubmenu] = useState(false);
-  const [submenuFlip, setSubmenuFlip] = useState<{ left: boolean; up: boolean }>({
-    left: false,
-    up: false,
-  });
-  const submenuWrapRef = useRef<HTMLDivElement>(null);
-  const tabMenuRef = useRef<HTMLDivElement>(null);
   const splitWorkspaceRef = useRef<HTMLDivElement>(null);
   const [newTabMode, setNewTabMode] = useState(false);
   const objectDrag = useRef<
@@ -213,11 +236,7 @@ export default function App() {
   const [previewVersion, setPreviewVersion] = useState(0);
   const [pathEditing, setPathEditing] = useState(false);
   const [pathDraft, setPathDraft] = useState('');
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-    object?: StorageObject;
-  }>();
+  const [contextMenu, setContextMenu] = useState<ObjectContextMenuState>();
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [modal, setModal] = useState<
     | 'connection'
@@ -232,6 +251,7 @@ export default function App() {
     | 'batch-edit'
     | null
   >(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [folderName, setFolderName] = useState('');
   const [folderError, setFolderError] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
@@ -290,7 +310,6 @@ export default function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const pathRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const menuOrigin = useRef<HTMLElement | null>(null);
   const selectionCursor = useRef('');
   const selectionRef = useRef<HTMLInputElement>(null);
@@ -314,12 +333,11 @@ export default function App() {
   const checked = useMemo(() => new Set(current?.selection || []), [current?.selection]);
   const selected = checked.size === 1 ? [...checked][0] : '';
   const filter = current?.filter || 'all';
-  const sort = current?.sort || initialTab.sort;
+  const sort = current?.sort || defaultSort;
   const listKey = current
     ? JSON.stringify([current.id, current.prefix, current.searchQuery, current.searchMode])
     : '';
   const connection = connections.find((c) => c.id === current?.connectionId);
-  const isDemo = current?.connectionId === DEMO_ID;
   const selectedObject =
     objectsKey === listKey
       ? objects.find((o) => o.key === selected && o.kind === 'file')
@@ -419,14 +437,11 @@ export default function App() {
         if (alive) {
           setConnections(c);
           const ids = new Set(c.map((item) => item.id));
-          setTabs((previous) => {
-            const available = previous.filter((tab) => ids.has(tab.connectionId));
-            return available.length ? available : [initialTab];
-          });
+          setTabs((previous) => previous.filter((tab) => ids.has(tab.connectionId)));
           setBookmarks((previous) => previous.filter((item) => ids.has(item.connectionId)));
           const restoredIds = [
-            ...new Set(readWorkspace(initialTab).tabs.map((tab) => tab.connectionId)),
-          ].filter((id) => id !== DEMO_ID && ids.has(id));
+            ...new Set(readWorkspace().tabs.map((tab) => tab.connectionId)),
+          ].filter((id) => ids.has(id));
           void Promise.allSettled(
             restoredIds.map(async (id) => {
               const buckets = await storage.buckets(id);
@@ -442,32 +457,40 @@ export default function App() {
         }
       })
       .catch((e) => notify(errorMessage(e), true));
-    storage.buckets(DEMO_ID).then((b) => {
-      if (alive)
-        setBucketMap((m) => ({
-          ...m,
-          [DEMO_ID]: b,
-        }));
-    });
     return () => {
       alive = false;
     };
   }, [notify]);
   useEffect(() => {
     let alive = true;
-    const off = storage.onTransfer((t) => {
+    const pending = new Map<string, Transfer>();
+    let rafId = 0;
+    const flushTransfers = () => {
+      rafId = 0;
+      if (!pending.size) return;
+      const updates = new Map(pending);
+      pending.clear();
       setTransfers((prev) => {
-        const index = prev.findIndex((p) => p.id === t.id);
-        if (index < 0) {
-          let ended = 0;
-          return [t, ...prev].filter(
-            (item) => isActiveTransfer(item) || item.status === 'paused' || ++ended <= 200,
-          );
+        let next = [...prev];
+        for (const t of updates.values()) {
+          const index = next.findIndex((p) => p.id === t.id);
+          if (index < 0) next = [t, ...next];
+          else next[index] = t;
         }
-        const next = [...prev];
-        next[index] = t;
-        return next;
+        let ended = 0;
+        return next.filter(
+          (item) => isActiveTransfer(item) || item.status === 'paused' || ++ended <= 200,
+        );
       });
+    };
+    const off = storage.onTransfer((t) => {
+      pending.set(t.id, t);
+      if (!isActiveTransfer(t) || t.progress === 0 || t.progress === 100) {
+        if (rafId) cancelAnimationFrame(rafId);
+        flushTransfers();
+      } else if (!rafId) {
+        rafId = requestAnimationFrame(flushTransfers);
+      }
     });
     void storage
       .listTransfers()
@@ -482,6 +505,7 @@ export default function App() {
       .catch((error) => notify(errorMessage(error), true));
     return () => {
       alive = false;
+      if (rafId) cancelAnimationFrame(rafId);
       off();
     };
   }, [notify]);
@@ -523,11 +547,17 @@ export default function App() {
           setObjectsKey(listKey);
           setCursor(result.cursor);
           setScanned(result.scanned || 0);
+          listCache.current.delete(listKey);
           listCache.current.set(listKey, {
             ...result,
             scanned: result.scanned || 0,
             revision,
           });
+          while (listCache.current.size > 40) {
+            const oldestKey = listCache.current.keys().next().value;
+            if (oldestKey === undefined) break;
+            listCache.current.delete(oldestKey);
+          }
         }
       } catch (e) {
         if (alive) setListError(errorMessage(e));
@@ -554,57 +584,6 @@ export default function App() {
   useEffect(() => {
     selectionCursor.current = current?.anchor || '';
   }, [listKey]);
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (!contextMenu || !menu) return;
-    const bounds = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - bounds.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - bounds.height - 8))}px`;
-  }, [contextMenu]);
-  useEffect(() => {
-    if (!contextMenu) {
-      setCopySubmenu(false);
-      return;
-    }
-    menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    const dismiss = (e: Event) => {
-      if (!(e.target instanceof Node) || !menuRef.current?.contains(e.target))
-        setContextMenu(undefined);
-    };
-    document.addEventListener('pointerdown', dismiss);
-    window.addEventListener('resize', dismiss);
-    document.addEventListener('scroll', dismiss, true);
-    return () => {
-      document.removeEventListener('pointerdown', dismiss);
-      window.removeEventListener('resize', dismiss);
-      document.removeEventListener('scroll', dismiss, true);
-    };
-  }, [contextMenu]);
-  useLayoutEffect(() => {
-    const menu = tabMenuRef.current;
-    if (!tabMenu || !menu) return;
-    const bounds = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(tabMenu.x, window.innerWidth - bounds.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(tabMenu.y, window.innerHeight - bounds.height - 8))}px`;
-  }, [tabMenu]);
-  useEffect(() => {
-    if (!tabMenu) return;
-    const dismiss = (e: Event) => {
-      if (!(e.target instanceof Node) || !tabMenuRef.current?.contains(e.target))
-        setTabMenu(undefined);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTabMenu(undefined);
-    };
-    document.addEventListener('pointerdown', dismiss);
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('resize', dismiss);
-    return () => {
-      document.removeEventListener('pointerdown', dismiss);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('resize', dismiss);
-    };
-  }, [tabMenu]);
   useEffect(() => {
     localStorage.setItem('stordock-split-ratio', String(splitRatio));
   }, [splitRatio]);
@@ -825,13 +804,19 @@ export default function App() {
         : [
             ...prev,
             {
-              ...initialTab,
               id,
               connectionId,
               bucket: bucket.name,
               region: bucket.region,
               prefix: prefix || '',
               query: '',
+              searchMode: 'loaded' as const,
+              searchQuery: '',
+              filter: 'all',
+              sort: defaultSort,
+              selection: [],
+              anchor: '',
+              scrollTop: 0,
               history: [prefix || ''],
               position: 0,
             },
@@ -893,13 +878,6 @@ export default function App() {
     const saved = objectDrag.current;
     objectDrag.current = undefined;
     if (!saved || event.dataTransfer.getData(objectDragType) !== saved.token) return;
-    if (
-      (saved.source.connectionId === DEMO_ID) !== (target.connectionId === DEMO_ID) ||
-      (target.connectionId === DEMO_ID && saved.source.bucket !== target.bucket)
-    ) {
-      notify('演示空间仅支持同一 Bucket 内复制或移动', true);
-      return;
-    }
     setOperationContext({
       ...saved.source,
       operation: event.shiftKey ? 'move' : 'copy',
@@ -1054,21 +1032,12 @@ export default function App() {
       object,
     });
   }
-  function openCopySubmenu() {
-    const menuRect = menuRef.current?.getBoundingClientRect();
-    const wrapRect = submenuWrapRef.current?.getBoundingClientRect();
-    setSubmenuFlip({
-      left: Boolean(menuRect && menuRect.right + 210 > window.innerWidth),
-      up: Boolean(wrapRect && wrapRect.top + 200 > window.innerHeight),
-    });
-    setCopySubmenu(true);
-  }
-  function closeContextMenu() {
+  const closeContextMenu = useCallback(() => {
     setContextMenu(undefined);
     menuOrigin.current?.focus({
       preventScroll: true,
     });
-  }
+  }, []);
   async function copyPath(path: string) {
     try {
       await copyText(path);
@@ -1249,14 +1218,6 @@ export default function App() {
   }
   function pasteObjects() {
     if (!objectClipboard || !current) return;
-    if ((objectClipboard.connectionId === DEMO_ID) !== isDemo) {
-      notify('演示空间与真实连接之间不支持对象迁移', true);
-      return;
-    }
-    if (isDemo && objectClipboard.bucket !== current.bucket) {
-      notify('浏览器演示暂不支持跨 Bucket 复制；请在桌面真实连接中使用', true);
-      return;
-    }
     setOperationContext({
       connectionId: objectClipboard.connectionId,
       bucket: objectClipboard.bucket,
@@ -1294,8 +1255,8 @@ export default function App() {
       const staged: UploadItem[] = [];
       try {
         for (const file of files) {
-          const filePath = !isDemo ? window.ossDesk?.filePath(file) : undefined;
-          if (!isDemo && !filePath) {
+          const filePath = window.ossDesk?.filePath(file);
+          if (!filePath) {
             if (file.size > 20 * 1024 * 1024) throw new Error('单次剪贴板图片不能超过 20 MB');
             staged.push(
               await storage.feature<UploadItem>('files:stage-clipboard', {
@@ -1362,7 +1323,7 @@ export default function App() {
   }
   async function pickUpload(mode: 'files' | 'folder' = 'files') {
     if (!current) return;
-    if (isDemo || !window.ossDesk) {
+    if (!window.ossDesk) {
       (mode === 'folder' ? folderInputRef : inputRef).current?.click();
       return;
     }
@@ -1378,7 +1339,7 @@ export default function App() {
         name: file.name,
         file,
         relativePath: file.webkitRelativePath || undefined,
-        path: !isDemo ? window.ossDesk?.filePath(file) : undefined,
+        path: window.ossDesk?.filePath(file),
       })),
     );
   }
@@ -1591,7 +1552,14 @@ export default function App() {
           }}
           aria-label={i18nText('StorDock 首页')}
         >
-          <Box size={20} strokeWidth={1.7} />
+          <img
+            className="brand-icon"
+            src={`${import.meta.env.BASE_URL}favicon.svg`}
+            width={22}
+            height={22}
+            alt=""
+            aria-hidden="true"
+          />
           <span>StorDock</span>
         </a>
         <nav className="main-navigation" aria-label={i18nText('主工具栏')}>
@@ -1617,6 +1585,18 @@ export default function App() {
           </button>
         </nav>
         <div className="topbar-right">
+          <button
+            className="button primary topbar-new-connection"
+            title={i18nText('新建存储连接')}
+            onClick={() => {
+              setEditConnection(undefined);
+              setConnectionDraft(undefined);
+              setModal('connection');
+            }}
+          >
+            <Plus size={14} />
+            <span>{i18nText('新建连接')}</span>
+          </button>
           <button
             className="command-trigger"
             title={i18nText('快速跳转 (Ctrl / ⌘ K)')}
@@ -1678,7 +1658,11 @@ export default function App() {
               className="icon-button"
               title={i18nText('刷新存储桶')}
               aria-label={i18nText('刷新存储桶')}
-              onClick={() => expandConnection(current?.connectionId || DEMO_ID, true)}
+              disabled={!current && !connections[0]}
+              onClick={() => {
+                const targetId = current?.connectionId || connections[0]?.id;
+                if (targetId) void expandConnection(targetId, true);
+              }}
             >
               <RefreshCw size={14} />
             </button>
@@ -1789,31 +1773,25 @@ export default function App() {
                     <ChevronRight size={12} />
                   )}
                   <span className={`cloud-provider provider-${c.provider}`}>
-                    {c.provider === 's3' ? <Box size={17} /> : <Cloud size={17} />}
+                    <ProviderIcon brand={detectConnectionBrand(c)} size={16} />
                   </span>
                   <span className="connection-name">{c.name}</span>
                   <span
                     className={`environment-dot environment-${c.color || 'default'}`}
                     title={i18nText('环境色：{0}', [c.color || '默认'])}
                   />
-                  {c.id === DEMO_ID ? (
-                    <span className="demo-mini">DEMO</span>
-                  ) : (
-                    <span className="provider-mini">{c.provider === 's3' ? 'S3' : 'OSS'}</span>
-                  )}
+                  <span className="provider-mini">{c.provider === 's3' ? 'S3' : 'OSS'}</span>
                 </button>
-                {c.id !== DEMO_ID && (
-                  <button
-                    className="tree-more"
-                    aria-label={i18nText('{0}连接菜单', [c.name])}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConnectionMenu(connectionMenu === c.id ? undefined : c.id);
-                    }}
-                  >
-                    <MoreHorizontal size={15} />
-                  </button>
-                )}
+                <button
+                  className="tree-more"
+                  aria-label={i18nText('{0}连接菜单', [c.name])}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConnectionMenu(connectionMenu === c.id ? undefined : c.id);
+                  }}
+                >
+                  <MoreHorizontal size={15} />
+                </button>
                 {connectionMenu === c.id && (
                   <div className="connection-menu" onClick={(e) => e.stopPropagation()}>
                     <button
@@ -1875,14 +1853,11 @@ export default function App() {
                         }
                         revision={revision}
                         onOpen={(prefix) => openBucket(c.id, b, prefix)}
-                        onSettings={
-                          c.id !== DEMO_ID
-                            ? () =>
-                                setBucketContext({
-                                  connection: c,
-                                  bucket: b.name,
-                                })
-                            : undefined
+                        onSettings={() =>
+                          setBucketContext({
+                            connection: c,
+                            bucket: b.name,
+                          })
                         }
                       />
                     ))}
@@ -1896,14 +1871,18 @@ export default function App() {
         </div>
 
         {visibleConnections.length === 0 && (
-          <p className="tree-empty">{i18nText('没有匹配的连接或存储桶')}</p>
+          <p className="tree-empty">
+            {connectionNeedle
+              ? i18nText('没有匹配的连接或存储桶')
+              : i18nText('暂无连接，点击上方「+」新建')}
+          </p>
         )}
         <div className="sidebar-bottom">
           <span>
             <ShieldCheck size={13} />
             {i18nText('凭据仅保存在本机')}
           </span>
-          <span>v0.6.0</span>
+          <span>v1.0.0</span>
         </div>
       </aside>
       <div className="main-shell">
@@ -1982,47 +1961,43 @@ export default function App() {
         )}
         <main className="content-shell">
           {page === 'transfers' ? (
-            <Transfers
-              transfers={transfers}
-              onBatch={batchTransfers}
-              onClear={() => {
-                void storage
-                  .clearTransfers()
-                  .then(() =>
-                    setTransfers((prev) =>
-                      prev.filter((task) => isActiveTransfer(task) || task.status === 'paused'),
-                    ),
-                  )
-                  .catch((error) => notify(errorMessage(error), true));
-              }}
-              onCancel={(id) => void transferAction(id, 'cancel')}
-              onRetry={(id) => void transferAction(id, 'retry')}
-              onPause={(id) => void transferAction(id, 'pause')}
-              onReveal={(id) => void transferAction(id, 'reveal')}
-            />
+            <Suspense fallback={null}>
+              <Transfers
+                transfers={transfers}
+                onBatch={batchTransfers}
+                onClear={() => {
+                  void storage
+                    .clearTransfers()
+                    .then(() =>
+                      setTransfers((prev) =>
+                        prev.filter((task) => isActiveTransfer(task) || task.status === 'paused'),
+                      ),
+                    )
+                    .catch((error) => notify(errorMessage(error), true));
+                }}
+                onCancel={(id) => void transferAction(id, 'cancel')}
+                onRetry={(id) => void transferAction(id, 'retry')}
+                onPause={(id) => void transferAction(id, 'pause')}
+                onReveal={(id) => void transferAction(id, 'reveal')}
+              />
+            </Suspense>
           ) : !current ? (
             <div className="large-empty no-workspace">
               <span className="empty-preview-icon">
                 <Cloud size={36} />
               </span>
               <h2>{i18nText('连接你的云端空间')}</h2>
-              <p>{i18nText('从左侧选择一个存储桶，或创建新的连接。')}</p>
+              <p>{i18nText('从左侧选择一个存储桶，或创建新的存储连接。')}</p>
               <button className="button primary" onClick={() => setModal('connection')}>
                 <Plus size={15} />
                 {i18nText('新建连接')}
               </button>
-              <button
-                className="button ghost"
-                onClick={() =>
-                  openBucket(DEMO_ID, {
-                    name: 'studio-assets',
-                    region: 'cn-hangzhou',
-                  })
-                }
-              >
-                {i18nText('浏览演示空间')}
-                <ArrowRight size={14} />
-              </button>
+              {window.ossDesk && (
+                <button className="button ghost" onClick={() => setModal('connections-tools')}>
+                  <Import size={14} />
+                  {i18nText('导入已有连接配置')}
+                </button>
+              )}
             </div>
           ) : (
             <div className={`split-workspace ${split ? 'is-split' : ''}`} ref={splitWorkspaceRef}>
@@ -2082,7 +2057,7 @@ export default function App() {
                       return;
                     }
                     try {
-                      if (window.ossDesk && !isDemo) droppedFiles(e.dataTransfer.files);
+                      if (window.ossDesk) droppedFiles(e.dataTransfer.files);
                       else stageUpload(await readDroppedItems(e.dataTransfer.items));
                     } catch (error) {
                       notify(errorMessage(error), true);
@@ -2277,32 +2252,28 @@ export default function App() {
                       >
                         <Star size={15} fill={isCurrentBookmarked ? 'currentColor' : 'none'} />
                       </button>
-                      {!isDemo && (
-                        <button
-                          className="icon-button"
-                          aria-label={i18nText('当前存储桶设置')}
-                          title={i18nText('存储桶设置')}
-                          onClick={() =>
-                            connection &&
-                            setBucketContext({
-                              connection,
-                              bucket: current.bucket,
-                            })
-                          }
-                        >
-                          <Settings2 size={15} />
-                        </button>
-                      )}
-                      {!isDemo && (
-                        <button
-                          className="icon-button"
-                          aria-label={i18nText('同步本地目录')}
-                          title={i18nText('同步本地目录')}
-                          onClick={() => setModal('sync')}
-                        >
-                          <FolderSync size={16} />
-                        </button>
-                      )}
+                      <button
+                        className="icon-button"
+                        aria-label={i18nText('当前存储桶设置')}
+                        title={i18nText('存储桶设置')}
+                        onClick={() =>
+                          connection &&
+                          setBucketContext({
+                            connection,
+                            bucket: current.bucket,
+                          })
+                        }
+                      >
+                        <Settings2 size={15} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        aria-label={i18nText('同步本地目录')}
+                        title={i18nText('同步本地目录')}
+                        onClick={() => setModal('sync')}
+                      >
+                        <FolderSync size={16} />
+                      </button>
 
                       <div className="page-actions">
                         <button
@@ -3000,11 +2971,7 @@ export default function App() {
                                         }
                                       }}
                                     >
-                                      {isDemo &&
-                                      objectType(o) === 'image' &&
-                                      demoThumbnail(o.key) ? (
-                                        <img src={demoThumbnail(o.key)} alt="" />
-                                      ) : !isDemo && connection && objectType(o) === 'image' ? (
+                                      {connection && objectType(o) === 'image' ? (
                                         <Thumbnail
                                           connection={connection}
                                           bucket={current.bucket}
@@ -3138,7 +3105,7 @@ export default function App() {
                     onClose={() => setInspector(false)}
                     onDownload={() => download(selectedObjects)}
                     onShare={
-                      !isDemo && selectedObject
+                      selectedObject
                         ? () =>
                             setShareContext({
                               connectionId: current.connectionId,
@@ -3199,151 +3166,88 @@ export default function App() {
                       if (event.key === 'ArrowRight') setSplitRatio((v) => Math.min(70, v + 2));
                     }}
                   />
-                  <SplitPane
-                    tab={tabs.find((tab) => tab.id === rightId)!}
-                    tabs={tabs.filter((tab) => tab.id !== activeId)}
-                    connections={connections}
-                    revision={revision}
-                    focused={focusedPane === 'right'}
-                    compact={compact}
-                    onFocus={() => setFocusedPane('right')}
-                    onClose={() => {
-                      setSplit(false);
-                      setFocusedPane('left');
-                    }}
-                    onActivate={setRightId}
-                    onUpdate={(patch) =>
-                      setTabs((previous) =>
-                        previous.map((tab) =>
-                          tab.id === rightId
-                            ? {
-                                ...tab,
-                                ...patch,
-                              }
-                            : tab,
-                        ),
-                      )
-                    }
-                    onDragStart={startObjectDrag}
-                    onDrop={dropObjects}
-                    onOperation={(source, operation) =>
-                      setOperationContext({
-                        ...source,
-                        operation,
-                      })
-                    }
-                    onError={(message) => notify(message, true)}
-                  />
+                  <Suspense fallback={null}>
+                    <SplitPane
+                      tab={tabs.find((tab) => tab.id === rightId)!}
+                      tabs={tabs.filter((tab) => tab.id !== activeId)}
+                      connections={connections}
+                      revision={revision}
+                      focused={focusedPane === 'right'}
+                      compact={compact}
+                      onFocus={() => setFocusedPane('right')}
+                      onClose={() => {
+                        setSplit(false);
+                        setFocusedPane('left');
+                      }}
+                      onActivate={setRightId}
+                      onUpdate={(patch) =>
+                        setTabs((previous) =>
+                          previous.map((tab) =>
+                            tab.id === rightId
+                              ? {
+                                  ...tab,
+                                  ...patch,
+                                }
+                              : tab,
+                          ),
+                        )
+                      }
+                      onDragStart={startObjectDrag}
+                      onDrop={dropObjects}
+                      onOperation={(source, operation) =>
+                        setOperationContext({
+                          ...source,
+                          operation,
+                        })
+                      }
+                      onError={(message) => notify(message, true)}
+                    />
+                  </Suspense>
                 </>
               )}
             </div>
           )}
         </main>
       </div>
-      <footer className="statusbar">
-        <span>
-          <span className="status-dot" />
-          {isDemo
-            ? i18nText('演示模式')
-            : current
-              ? connection?.provider === 's3'
-                ? i18nText('S3 工作空间')
-                : i18nText('OSS 工作空间')
-              : i18nText('就绪')}
-          <i />
-          {current?.region || i18nText('本地工作空间')}
-        </span>
-        <button onClick={() => setPage('transfers')} aria-label={i18nText('查看传输任务')}>
-          {running ? <Loader2 size={11} className="spin" /> : <CheckCircle2 size={11} />}{' '}
-          {running
-            ? i18nText('{0} 个任务正在传输 · {1}%', [running, transferProgress])
-            : transfers.length
-              ? i18nText('{0} 个传输已完成', [
-                  transfers.filter((t) => t.status === 'completed').length,
-                ])
-              : i18nText('所有传输已就绪')}
-          {running > 0 && (
-            <span
-              className="status-progress"
-              role="progressbar"
-              aria-label={i18nText('正在传输任务总体进度')}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={transferProgress}
-            >
-              <i
-                style={{
-                  width: `${transferProgress}%`,
-                }}
-              />
-            </span>
-          )}
-          {failed > 0 && (
-            <span className="error-text">
-              {failed}
-              {i18nText(' 个失败')}
-            </span>
-          )}
-          <ChevronRight size={11} />
-        </button>
-        <span className="statusbar-platform">
-          {window.ossDesk?.platform || 'Web Preview'}
-          <i />
-          UTF-8
-        </span>
-      </footer>
+      <StatusBar
+        hasCurrent={!!current}
+        provider={connection?.provider}
+        region={current?.region}
+        running={running}
+        transferProgress={transferProgress}
+        completedCount={transfers.filter((t) => t.status === 'completed').length}
+        totalTransfers={transfers.length}
+        failed={failed}
+        onOpenTransfers={() => setPage('transfers')}
+      />
       {tabMenu && (
-        <div
-          ref={tabMenuRef}
-          className="object-context-menu tab-context-menu"
-          aria-label={i18nText('标签操作')}
-          style={{ left: tabMenu.x, top: tabMenu.y }}
-          onContextMenu={(event) => event.preventDefault()}
-        >
-          <button
-            onClick={() => {
-              const tab = tabs.find((item) => item.id === tabMenu.id);
-              if (tab) cloneTab(tab);
-            }}
-          >
-            <Copy size={13} />
-            {i18nText('复制标签')}
-          </button>
-          <button
-            onClick={() => {
-              const tab = tabs.find((item) => item.id === tabMenu.id);
-              if (tab) cloneTab(tab, true);
-            }}
-          >
-            <Columns2 size={13} />
-            {i18nText('在右侧分屏打开')}
-          </button>
-          <hr className="menu-divider" />
-          <button
-            onClick={() => {
-              const keep = tabs.find((item) => item.id === tabMenu.id);
-              if (keep) {
-                setTabs([keep]);
-                setActiveId(keep.id);
-                setSplit(false);
-              }
-              setTabMenu(undefined);
-            }}
-          >
-            <X size={13} />
-            {i18nText('关闭其他标签')}
-          </button>
-          <button
-            onClick={() => {
-              const at = tabs.findIndex((item) => item.id === tabMenu.id);
-              setTabs((previous) => previous.slice(0, at + 1));
-              setTabMenu(undefined);
-            }}
-          >
-            <ArrowRight size={13} />
-            {i18nText('关闭右侧标签')}
-          </button>
-        </div>
+        <TabContextMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          onClone={() => {
+            const tab = tabs.find((item) => item.id === tabMenu.id);
+            if (tab) cloneTab(tab);
+          }}
+          onOpenSplit={() => {
+            const tab = tabs.find((item) => item.id === tabMenu.id);
+            if (tab) cloneTab(tab, true);
+          }}
+          onCloseOthers={() => {
+            const keep = tabs.find((item) => item.id === tabMenu.id);
+            if (keep) {
+              setTabs([keep]);
+              setActiveId(keep.id);
+              setSplit(false);
+            }
+            setTabMenu(undefined);
+          }}
+          onCloseRight={() => {
+            const at = tabs.findIndex((item) => item.id === tabMenu.id);
+            setTabs((previous) => previous.slice(0, at + 1));
+            setTabMenu(undefined);
+          }}
+          onClose={() => setTabMenu(undefined)}
+        />
       )}
       <input
         ref={inputRef}
@@ -3371,116 +3275,121 @@ export default function App() {
           e.target.value = '';
         }}
       />
-      {modal === 'object-tools' && current && selectedObject && connection && (
-        <ObjectToolsDialog
-          connection={connection}
-          bucket={current.bucket}
-          object={selectedObject}
-          onClose={() => {
-            setModal(null);
-            setRevision((value) => value + 1);
-          }}
-          onChanged={() => setPreviewRevision((value) => value + 1)}
-        />
-      )}
-      {modal === 'sync' && current && (
-        <SyncDialog
-          connectionId={current.connectionId}
-          bucket={current.bucket}
-          prefix={current.prefix}
-          onClose={() => setModal(null)}
-          onChanged={() => setRevision((value) => value + 1)}
-        />
-      )}
-      {modal === 'connections-tools' && (
-        <ConnectionToolsDialog
-          onClose={() => setModal(null)}
-          onImported={() => {
-            void storage
-              .connections()
-              .then(setConnections)
-              .catch((error) => notify(errorMessage(error), true));
-          }}
-          onDraft={(draft) => {
-            setConnectionDraft(draft);
-            setEditConnection(undefined);
-            setModal('connection');
-          }}
-        />
-      )}
-      {shareContext && <ShareDialog {...shareContext} onClose={() => setShareContext(undefined)} />}
-      {pendingUpload && (
-        <UploadDialog
-          context={pendingUpload}
-          onClose={discardUpload}
-          provider={
-            connections.find((connection) => connection.id === pendingUpload.connectionId)?.provider
-          }
-          onStart={(policy, defaults) => void upload(pendingUpload, policy, defaults)}
-        />
-      )}
-      {bucketContext &&
-        (bucketContext.bucket ? (
-          <BucketSettingsDialog
-            connection={bucketContext.connection}
-            bucket={bucketContext.bucket}
-            onClose={() => setBucketContext(undefined)}
-            onChanged={(deleted) => {
-              const { connection, bucket } = bucketContext;
-              if (deleted) {
-                setTabs((previous) =>
-                  previous.filter(
-                    (tab) => tab.connectionId !== connection.id || tab.bucket !== bucket,
-                  ),
-                );
-                setBookmarks((previous) =>
-                  previous.filter(
-                    (item) => item.connectionId !== connection.id || item.bucket !== bucket,
-                  ),
-                );
-              }
-              void storage
-                .buckets(connection.id)
-                .then((buckets) =>
-                  setBucketMap((previous) => ({
-                    ...previous,
-                    [connection.id]: buckets,
-                  })),
-                )
-                .catch((error) => notify(errorMessage(error), true));
+      <Suspense fallback={null}>
+        {modal === 'object-tools' && current && selectedObject && connection && (
+          <ObjectToolsDialog
+            connection={connection}
+            bucket={current.bucket}
+            object={selectedObject}
+            onClose={() => {
+              setModal(null);
               setRevision((value) => value + 1);
             }}
+            onChanged={() => setPreviewRevision((value) => value + 1)}
           />
-        ) : (
-          <BucketDialog
-            connection={bucketContext.connection}
-            onClose={() => setBucketContext(undefined)}
-            onCreated={(name) => {
-              const connection = bucketContext.connection;
+        )}
+        {modal === 'sync' && current && (
+          <SyncDialog
+            connectionId={current.connectionId}
+            bucket={current.bucket}
+            prefix={current.prefix}
+            onClose={() => setModal(null)}
+            onChanged={() => setRevision((value) => value + 1)}
+          />
+        )}
+        {modal === 'connections-tools' && (
+          <ConnectionToolsDialog
+            onClose={() => setModal(null)}
+            onImported={() => {
               void storage
-                .buckets(connection.id)
-                .then((buckets) =>
-                  setBucketMap((previous) => ({
-                    ...previous,
-                    [connection.id]: buckets,
-                  })),
-                )
+                .connections()
+                .then(setConnections)
                 .catch((error) => notify(errorMessage(error), true));
-              openBucket(connection.id, {
-                name,
-                region: connection.region,
-              });
-              notify('存储桶已创建');
+            }}
+            onDraft={(draft) => {
+              setConnectionDraft(draft);
+              setEditConnection(undefined);
+              setModal('connection');
             }}
           />
-        ))}
-      {operationContext && (
-        <OperationDialog
-          context={operationContext}
-          onClose={() => setOperationContext(undefined)}
-          onExecute={(id) => void executeOperation(id)}
-        />
-      )}
+        )}
+        {shareContext && (
+          <ShareDialog {...shareContext} onClose={() => setShareContext(undefined)} />
+        )}
+        {pendingUpload && (
+          <UploadDialog
+            context={pendingUpload}
+            onClose={discardUpload}
+            provider={
+              connections.find((connection) => connection.id === pendingUpload.connectionId)
+                ?.provider
+            }
+            onStart={(policy, defaults) => void upload(pendingUpload, policy, defaults)}
+          />
+        )}
+        {bucketContext &&
+          (bucketContext.bucket ? (
+            <BucketSettingsDialog
+              connection={bucketContext.connection}
+              bucket={bucketContext.bucket}
+              onClose={() => setBucketContext(undefined)}
+              onChanged={(deleted) => {
+                const { connection, bucket } = bucketContext;
+                if (deleted) {
+                  setTabs((previous) =>
+                    previous.filter(
+                      (tab) => tab.connectionId !== connection.id || tab.bucket !== bucket,
+                    ),
+                  );
+                  setBookmarks((previous) =>
+                    previous.filter(
+                      (item) => item.connectionId !== connection.id || item.bucket !== bucket,
+                    ),
+                  );
+                }
+                void storage
+                  .buckets(connection.id)
+                  .then((buckets) =>
+                    setBucketMap((previous) => ({
+                      ...previous,
+                      [connection.id]: buckets,
+                    })),
+                  )
+                  .catch((error) => notify(errorMessage(error), true));
+                setRevision((value) => value + 1);
+              }}
+            />
+          ) : (
+            <BucketDialog
+              connection={bucketContext.connection}
+              onClose={() => setBucketContext(undefined)}
+              onCreated={(name) => {
+                const connection = bucketContext.connection;
+                void storage
+                  .buckets(connection.id)
+                  .then((buckets) =>
+                    setBucketMap((previous) => ({
+                      ...previous,
+                      [connection.id]: buckets,
+                    })),
+                  )
+                  .catch((error) => notify(errorMessage(error), true));
+                openBucket(connection.id, {
+                  name,
+                  region: connection.region,
+                });
+                notify('存储桶已创建');
+              }}
+            />
+          ))}
+        {operationContext && (
+          <OperationDialog
+            context={operationContext}
+            onClose={() => setOperationContext(undefined)}
+            onExecute={(id) => void executeOperation(id)}
+          />
+        )}
+      </Suspense>
       {fitted.left > 0 && (
         <ResizeHandle
           side="sidebar"
@@ -3544,597 +3453,168 @@ export default function App() {
         </div>
       )}
       {contextMenu && (
-        <div
-          ref={menuRef}
-          className="object-context-menu"
-          role="menu"
-          aria-label={i18nText('文件操作菜单')}
-          style={{
-            left: contextMenu.x,
-            top: contextMenu.y,
-          }}
-          onContextMenu={(e) => e.preventDefault()}
-          onKeyDown={(e) => {
-            const buttons = [
-              ...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
-            ];
-            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-            if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
-              e.preventDefault();
-              const next =
-                e.key === 'Home'
-                  ? 0
-                  : e.key === 'End'
-                    ? buttons.length - 1
-                    : (index + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-              buttons[next]?.focus();
-            } else if (e.key === 'Tab') {
-              closeContextMenu();
-            }
-          }}
-        >
-          {contextMenu.object ? (
-            <>
-              {checked.size === 1 && (
-                <>
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      openObject(contextMenu.object!);
-                      closeContextMenu();
-                    }}
-                  >
-                    <FolderOpen size={14} />
-                    {contextMenu.object.kind === 'folder'
-                      ? i18nText('打开文件夹')
-                      : i18nText('预览文件')}
-                    <kbd>Enter</kbd>
-                  </button>
-                  <hr className="menu-divider" />
-                </>
-              )}
-              <button
-                role="menuitem"
-                disabled={downloadBusy || !selectedObjects.length}
-                onClick={() => {
-                  void download(selectedObjects);
-                  closeContextMenu();
-                }}
-              >
-                <Download size={14} />
-                {i18nText('下载所选')}
-              </button>
-              {!isDemo &&
-                selectedObjects.length === 1 &&
-                selectedObjects[0].kind === 'file' &&
-                current && (
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setShareContext({
-                        connectionId: current.connectionId,
-                        bucket: current.bucket,
-                        objectKey: selectedObjects[0].key,
-                      });
-                      closeContextMenu();
-                    }}
-                  >
-                    <Link size={14} />
-                    {i18nText('分享文件')}
-                  </button>
-                )}
-              {!isDemo && connection && current ? (
-                <div
-                  ref={submenuWrapRef}
-                  className={`context-submenu-wrap ${copySubmenu ? 'is-open' : ''}`}
-                  onMouseEnter={openCopySubmenu}
-                  onMouseLeave={() => setCopySubmenu(false)}
-                >
-                  <button
-                    role="menuitem"
-                    aria-haspopup="menu"
-                    aria-expanded={copySubmenu}
-                    onClick={() => (copySubmenu ? setCopySubmenu(false) : openCopySubmenu())}
-                    onKeyDown={(event) => {
-                      if (event.key === 'ArrowRight') {
-                        event.preventDefault();
-                        openCopySubmenu();
-                      } else if (event.key === 'ArrowLeft' && copySubmenu) {
-                        event.preventDefault();
-                        setCopySubmenu(false);
-                      }
-                    }}
-                  >
-                    <Link size={14} />
-                    {i18nText('复制链接')}
-                    <ChevronRight size={13} className="submenu-arrow" />
-                  </button>
-                  {copySubmenu && (
-                    <div
-                      className={`context-submenu ${submenuFlip.left ? 'is-flip-left' : ''} ${submenuFlip.up ? 'is-flip-up' : ''}`.trim()}
-                      role="menu"
-                      aria-label={i18nText('复制链接')}
-                      onKeyDown={(event) => {
-                        if (event.key === 'ArrowLeft') {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          setCopySubmenu(false);
-                          submenuWrapRef.current
-                            ?.querySelector<HTMLButtonElement>(':scope > button')
-                            ?.focus();
-                        }
-                      }}
-                    >
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          void copyPath(selectedObjects.map((o) => o.key).join('\n'));
-                          closeContextMenu();
-                        }}
-                      >
-                        <Copy size={13} />
-                        {i18nText('复制对象路径')}
-                      </button>
-                      {(['HTTP', '自定义域名', 'OSS / S3 URI', 'Markdown'] as const).map(
-                        (format) => (
-                          <button
-                            role="menuitem"
-                            key={format}
-                            onClick={() => {
-                              try {
-                                const urls = selectedObjects.map((object) => {
-                                  const address = objectAddress(
-                                    {
-                                      ...connection,
-                                      region: current.region,
-                                    },
-                                    current.bucket,
-                                    object.key,
-                                  );
-                                  if (format === '自定义域名' && !address.customUrl)
-                                    throw new Error('请先在连接高级配置中设置自定义域名');
-                                  return format === 'OSS / S3 URI'
-                                    ? address.uri
-                                    : format === '自定义域名'
-                                      ? address.customUrl!
-                                      : format === 'Markdown'
-                                        ? markdownLink(
-                                            object.name,
-                                            address.customUrl || address.httpUrl,
-                                            objectType(object) === 'image',
-                                          )
-                                        : address.httpUrl;
-                                });
-                                void copyPath(urls.join('\n'));
-                              } catch (error) {
-                                notify(errorMessage(error), true);
-                              }
-                              closeContextMenu();
-                            }}
-                          >
-                            <Link size={13} />
-                            {i18nText(format)}
-                          </button>
-                        ),
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    void copyPath(selectedObjects.map((o) => o.key).join('\n'));
-                    closeContextMenu();
-                  }}
-                >
-                  <Copy size={14} />
-                  {i18nText('复制对象路径')}
-                </button>
-              )}
-              <hr className="menu-divider" />
-              <button role="menuitem" onClick={() => beginOperation('copy')}>
-                <Copy size={14} />
-                {i18nText('复制到…')}
-              </button>
-              <button role="menuitem" onClick={() => beginOperation('move')}>
-                <ArrowRight size={14} />
-                {i18nText('移动到…')}
-              </button>
-              {checked.size === 1 && (
-                <button role="menuitem" onClick={() => beginOperation('rename')}>
-                  <Pencil size={14} />
-                  {i18nText('重命名')}
-                  <kbd>F2</kbd>
-                </button>
-              )}
-              <button
-                role="menuitem"
-                onClick={() => {
-                  closeContextMenu();
-                  setModal('batch-edit');
-                }}
-              >
-                <SlidersHorizontal size={14} />
-                {i18nText('批量修改属性与标签…')}
-              </button>
-              <hr className="menu-divider" />
-              <button
-                role="menuitem"
-                className="error-text"
-                onClick={() => beginOperation('delete')}
-              >
-                <Trash2 size={14} />
-                {i18nText('删除')}
-                <kbd>Del</kbd>
-              </button>
-            </>
-          ) : (
-            <>
-              {objectClipboard && (
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    pasteObjects();
-                    closeContextMenu();
-                  }}
-                >
-                  <Copy size={14} />
-                  {i18nText('粘贴对象')}
-                  <kbd>Ctrl / ⌘ V</kbd>
-                </button>
-              )}
-              <button
-                role="menuitem"
-                disabled={uploadBusy}
-                onClick={() => {
-                  void pickUpload();
-                  closeContextMenu();
-                }}
-              >
-                <Upload size={14} />
-                {i18nText('上传文件')}
-              </button>
-              <button
-                role="menuitem"
-                onClick={() => {
-                  closeContextMenu();
-                  newFolder();
-                }}
-              >
-                <FolderPlus size={14} />
-                {i18nText('新建文件夹')}
-              </button>
-              <button
-                role="menuitem"
-                onClick={() => {
-                  closeContextMenu();
-                  setModal('new-file');
-                }}
-              >
-                <Plus size={14} />
-                {i18nText('新建文件')}
-              </button>
-              <button
-                role="menuitem"
-                disabled={loading}
-                onClick={() => {
-                  setRevision((value) => value + 1);
-                  closeContextMenu();
-                }}
-              >
-                <RefreshCw size={14} />
-                {i18nText('刷新')}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-      {modal === 'connection' && (
-        <ConnectionDialog
-          connection={editConnection}
-          draft={connectionDraft}
-          onClose={() => {
-            setModal(null);
-            setEditConnection(undefined);
-            setConnectionDraft(undefined);
-          }}
-          onSaved={saveConnection}
-        />
-      )}
-      {modal === 'folder' && (
-        <Modal
-          title={i18nText('新建文件夹')}
-          subtitle={i18nText('在 {0}/{1} 中创建一个新目录', [current?.bucket, current?.prefix])}
-          onClose={() => !folderBusy && setModal(null)}
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              createFolder();
-            }}
-          >
-            <label className="field">
-              {i18nText('文件夹名称')}
-              <input
-                autoFocus
-                required
-                maxLength={200}
-                placeholder={i18nText('例如：project-assets')}
-                value={folderName}
-                onChange={(e) => {
-                  setFolderName(e.target.value);
-                  setFolderError('');
-                }}
-              />
-            </label>
-            {folderError && (
-              <div className="inline-error" role="alert">
-                {i18nText(folderError)}
-              </div>
-            )}
-            <div className="modal-footer right">
-              <button
-                type="button"
-                className="button secondary"
-                disabled={folderBusy}
-                onClick={() => setModal(null)}
-              >
-                {i18nText('取消')}
-              </button>
-              <button className="button primary" disabled={folderBusy}>
-                {folderBusy ? <Loader2 size={15} className="spin" /> : <FolderPlus size={15} />}
-                {i18nText('创建文件夹')}
-              </button>
-            </div>
-          </form>
-        </Modal>
-      )}
-      {modal === 'new-file' && current && (
-        <NewFileDialog
-          connectionId={current.connectionId}
-          bucket={current.bucket}
-          prefix={current.prefix}
-          onClose={() => setModal(null)}
-          onChanged={() => setRevision((value) => value + 1)}
-        />
-      )}
-      {modal === 'batch-edit' && current && connection && (
-        <BatchEditDialog
+        <ObjectContextMenu
+          menu={contextMenu}
           connection={connection}
-          bucket={current.bucket}
-          objects={selectedObjects}
-          onClose={() => setModal(null)}
-          onChanged={() => setRevision((value) => value + 1)}
-        />
-      )}
-      {modal === 'settings' && (
-        <SettingsDialog
-          theme={theme}
-          onThemeChange={setTheme}
-          compact={compact}
-          onCompactChange={setCompact}
-          autoLoad={autoLoad}
-          onAutoLoadChange={setAutoLoad}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {modal === 'help' && (
-        <Modal
-          title={i18nText('帮助与快捷键')}
-          subtitle={i18nText('常用操作与键盘快捷键')}
-          onClose={() => setModal(null)}
-        >
-          <div className="help-list">
-            {[
-              ['折叠 / 展开侧栏', 'Ctrl / ⌘ B'],
-              ['重命名所选对象', 'F2'],
-              ['确认删除范围', 'Delete'],
-              ['打开右键菜单', 'Shift F10'],
-              ['复制 / 剪切对象', 'Ctrl / ⌘ C / X'],
-              ['粘贴对象 / 上传剪贴板文件', 'Ctrl / ⌘ V'],
-            ].map(([label, key]) => (
-              <div key={label}>
-                <span>{i18nText(label)}</span>
-                <kbd>{key}</kbd>
-              </div>
-            ))}
-            <div>
-              <span>{i18nText('快速跳转存储桶')}</span>
-              <kbd>Ctrl / ⌘ K</kbd>
-            </div>
-            <div>
-              <span>{i18nText('聚焦文件搜索')}</span>
-              <kbd>/</kbd>
-            </div>
-            <div>
-              <span>{i18nText('取消文件选择')}</span>
-              <kbd>Esc</kbd>
-            </div>
-            <div>
-              <span>{i18nText('进入文件夹')}</span>
-              <span>{i18nText('双击或选中后 Enter')}</span>
-            </div>
-            <div>
-              <span>{i18nText('预览文件')}</span>
-              <span>{i18nText('双击文件；Space 切换详情栏')}</span>
-            </div>
-            <div>
-              <span>{i18nText('加选 / 连续选择')}</span>
-              <kbd>{i18nText('Ctrl / ⌘ 点击 · Shift 点击')}</kbd>
-            </div>
-            <div>
-              <span>{i18nText('全选已加载项目')}</span>
-              <kbd>Ctrl / ⌘ A</kbd>
-            </div>
-            <div>
-              <span>{i18nText('编辑目录路径')}</span>
-              <kbd>Ctrl / ⌘ L</kbd>
-            </div>
-            <div>
-              <span>{i18nText('上一级 / 后退 / 前进')}</span>
-              <kbd>Alt ↑ / ← / →</kbd>
-            </div>
-            <div>
-              <span>{i18nText('上传文件')}</span>
-              <span>{i18nText('拖入列表或点击上传')}</span>
-            </div>
-          </div>
-          <div className="help-note">
-            <ShieldCheck size={18} />
-            <p>
-              {i18nText(
-                '真实存储连接请使用桌面客户端。请使用对应服务的受限账号；指定 Bucket 可避免申请列举全部存储桶权限。当前列表筛选仅匹配已加载项目；搜索子目录会按页扫描当前路径下的对象，产生正常的 OSS 请求费用。',
-              )}
-            </p>
-          </div>
-          <div className="modal-footer right">
-            <button className="button primary" onClick={() => setModal(null)}>
-              {i18nText('知道了')}
-            </button>
-          </div>
-        </Modal>
-      )}
-      {modal === 'command' && (
-        <Modal
-          title={newTabMode ? i18nText('新建目录标签') : i18nText('快速跳转')}
-          onClose={() => {
-            setModal(null);
-            setNewTabMode(false);
+          bucket={current?.bucket}
+          region={current?.region}
+          checkedCount={checked.size}
+          selectedObjects={selectedObjects}
+          downloadBusy={downloadBusy}
+          uploadBusy={uploadBusy}
+          loading={loading}
+          hasClipboard={!!objectClipboard}
+          onClose={closeContextMenu}
+          onOpenObject={openObject}
+          onDownload={(items) => void download(items)}
+          onShare={(objectKey) => {
+            if (!current) return;
+            setShareContext({
+              connectionId: current.connectionId,
+              bucket: current.bucket,
+              objectKey,
+            });
           }}
-        >
-          <label className="command-search">
-            <Search size={18} />
-            <input
-              autoFocus
-              aria-label={i18nText('查找存储桶')}
-              placeholder={i18nText('搜索桶、目录、文件或快捷命令…')}
-              value={commandQuery}
-              onChange={(e) => setCommandQuery(e.target.value)}
-            />
-            <kbd>ESC</kbd>
-          </label>
-          <div className="command-results">
-            {commandNeedle && current && !newTabMode && (
-              <button onClick={() => searchBucket(commandQuery)}>
-                <Search size={17} />
-                <div>
-                  <strong>
-                    {i18nText('搜索目录和文件：')}
-                    {commandQuery}
-                  </strong>
-                  <small>
-                    {i18nText('扫描当前 Bucket「')}
-                    {current.bucket}
-                    {i18nText('」全部目录')}
-                  </small>
-                </div>
-                <ArrowRight size={15} />
-              </button>
-            )}
-            {commandLoading && (
-              <p className="object-info-loading" role="status">
-                <Loader2 size={14} className="spin" />
-                {i18nText('正在加载已保存连接的存储桶…')}
-              </p>
-            )}
-            {commandErrors.map((error) => (
-              <p key={error} className="inline-error" role="alert">
-                {i18nText(error)}
-              </p>
-            ))}
-            {bookmarks
-              .filter((item) =>
-                `${item.name} ${item.bucket} ${item.prefix} ${connections.find((c) => c.id === item.connectionId)?.name || ''}`
-                  .toLowerCase()
-                  .includes(commandNeedle),
-              )
-              .map((item) => (
-                <button
-                  key={`bookmark/${item.connectionId}/${item.bucket}/${item.prefix}`}
-                  onClick={() => {
-                    openBucket(
-                      item.connectionId,
-                      {
-                        name: item.bucket,
-                        region: item.region,
-                      },
-                      item.prefix,
-                    );
-                    setModal(null);
-                  }}
-                >
-                  <Star size={17} />
-                  <div>
-                    <strong>{item.name}</strong>
-                    <small>
-                      {i18nText('收藏 · ')}
-                      {item.bucket}/{item.prefix}
-                    </small>
-                  </div>
-                  <ArrowUpRight size={15} />
-                </button>
-              ))}
-            {connections.flatMap((c) =>
-              (bucketMap[c.id] || [])
-                .filter((b) => `${b.name} ${c.name}`.toLowerCase().includes(commandNeedle))
-                .map((b) => (
-                  <button
-                    key={`${c.id}/${b.name}`}
-                    onClick={() => {
-                      openBucket(c.id, b);
-                      setModal(null);
-                    }}
-                  >
-                    <Database size={17} />
-                    <div>
-                      <strong>{b.name}</strong>
-                      <small>
-                        {c.name} · {b.region}
-                      </small>
-                    </div>
-                    <ArrowUpRight size={15} />
-                  </button>
-                )),
-            )}
-            {i18nText('新建存储连接').toLowerCase().includes(commandNeedle) && (
-              <button onClick={() => setModal('connection')}>
-                <Plus size={17} />
-                <div>
-                  <strong>{i18nText('新建存储连接')}</strong>
-                  <small>{i18nText('连接另一个云端空间')}</small>
-                </div>
-                <ArrowRight size={15} />
-              </button>
-            )}
-            {i18nText('切换主题 外观 浅色 深色 系统').toLowerCase().includes(commandNeedle) && (
-              <button onClick={() => setModal('settings')}>
-                <Monitor size={17} />
-                <div>
-                  <strong>{i18nText('切换主题')}</strong>
-                  <small>{i18nText('浅色、深色或跟随系统')}</small>
-                </div>
-                <ArrowRight size={15} />
-              </button>
-            )}
-            {i18nText('打开传输中心').toLowerCase().includes(commandNeedle) && (
-              <button
-                onClick={() => {
-                  setPage('transfers');
-                  setModal(null);
-                }}
-              >
-                <ArrowDownToLine size={17} />
-                <div>
-                  <strong>{i18nText('打开传输中心')}</strong>
-                  <small>{i18nText('查看进度和失败任务')}</small>
-                </div>
-                <ArrowRight size={15} />
-              </button>
-            )}
-          </div>
-        </Modal>
+          onCopyPath={(text) => void copyPath(text)}
+          onNotify={notify}
+          onBeginOperation={beginOperation}
+          onBatchEdit={() => setModal('batch-edit')}
+          onPasteObjects={pasteObjects}
+          onPickUpload={() => void pickUpload()}
+          onNewFolder={newFolder}
+          onNewFile={() => setModal('new-file')}
+          onRefresh={() => setRevision((value) => value + 1)}
+        />
       )}
+      <Suspense fallback={null}>
+        {modal === 'connection' && (
+          <ConnectionDialog
+            connection={editConnection}
+            draft={connectionDraft}
+            onClose={() => {
+              setModal(null);
+              setEditConnection(undefined);
+              setConnectionDraft(undefined);
+            }}
+            onManageProxyProfiles={() => {
+              setEditConnection(undefined);
+              setConnectionDraft(undefined);
+              setSettingsSection('network');
+              setModal('settings');
+            }}
+            onSaved={saveConnection}
+          />
+        )}
+        {modal === 'folder' && (
+          <Modal
+            title={i18nText('新建文件夹')}
+            subtitle={i18nText('在 {0}/{1} 中创建一个新目录', [current?.bucket, current?.prefix])}
+            onClose={() => !folderBusy && setModal(null)}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                createFolder();
+              }}
+            >
+              <label className="field">
+                {i18nText('文件夹名称')}
+                <input
+                  autoFocus
+                  required
+                  maxLength={200}
+                  placeholder={i18nText('例如：project-assets')}
+                  value={folderName}
+                  onChange={(e) => {
+                    setFolderName(e.target.value);
+                    setFolderError('');
+                  }}
+                />
+              </label>
+              {folderError && (
+                <div className="inline-error" role="alert">
+                  {i18nText(folderError)}
+                </div>
+              )}
+              <div className="modal-footer right">
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={folderBusy}
+                  onClick={() => setModal(null)}
+                >
+                  {i18nText('取消')}
+                </button>
+                <button className="button primary" disabled={folderBusy}>
+                  {folderBusy ? <Loader2 size={15} className="spin" /> : <FolderPlus size={15} />}
+                  {i18nText('创建文件夹')}
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
+        {modal === 'new-file' && current && (
+          <NewFileDialog
+            connectionId={current.connectionId}
+            bucket={current.bucket}
+            prefix={current.prefix}
+            onClose={() => setModal(null)}
+            onChanged={() => setRevision((value) => value + 1)}
+          />
+        )}
+        {modal === 'batch-edit' && current && connection && (
+          <BatchEditDialog
+            connection={connection}
+            bucket={current.bucket}
+            objects={selectedObjects}
+            onClose={() => setModal(null)}
+            onChanged={() => setRevision((value) => value + 1)}
+          />
+        )}
+        {modal === 'settings' && (
+          <SettingsDialog
+            initialSection={settingsSection}
+            theme={theme}
+            onThemeChange={setTheme}
+            compact={compact}
+            onCompactChange={setCompact}
+            autoLoad={autoLoad}
+            onAutoLoadChange={setAutoLoad}
+            onClose={() => {
+              setModal(null);
+              setSettingsSection('general');
+            }}
+          />
+        )}
+      </Suspense>
+      <Suspense fallback={null}>
+        {modal === 'help' && <HelpDialog onClose={() => setModal(null)} />}
+        {modal === 'command' && (
+          <CommandPalette
+            newTabMode={newTabMode}
+            query={commandQuery}
+            onQueryChange={setCommandQuery}
+            currentBucket={current?.bucket}
+            loading={commandLoading}
+            errors={commandErrors}
+            bookmarks={bookmarks}
+            connections={connections}
+            bucketMap={bucketMap}
+            onSearchBucket={searchBucket}
+            onOpenBucket={openBucket}
+            onNewConnection={() => setModal('connection')}
+            onOpenSettings={() => setModal('settings')}
+            onOpenTransfers={() => {
+              setPage('transfers');
+              setModal(null);
+            }}
+            onClose={() => {
+              setModal(null);
+              setNewTabMode(false);
+            }}
+          />
+        )}
+      </Suspense>
       {removeId && (
         <Modal
           title={i18nText('移除此连接？')}

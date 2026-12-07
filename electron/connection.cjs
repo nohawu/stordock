@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { validateConnectionProxy } = require('./network.cjs');
 
 function validateBucket(bucket, provider = 'aliyun') {
   const valid =
@@ -95,6 +96,10 @@ function validateConnection(input) {
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
       throw new Error('凭据刷新地址必须为无账号、查询参数和片段的 HTTPS URL');
   }
+  const { proxy, proxyPassword } = validateConnectionProxy(input.proxy);
+  const proxyProfileId = text('proxyProfileId', false);
+  if (proxyProfileId && (proxyProfileId.length > 100 || /[\x00-\x1f\x7f]/.test(proxyProfileId)))
+    throw new Error('代理档案 ID 无效');
   return {
     id: input.id || randomUUID(),
     name: text('name'),
@@ -112,6 +117,9 @@ function validateConnection(input) {
     remember: input.remember === true,
     credentialRefreshUrl,
     credentialRefreshToken: text('credentialRefreshToken', false),
+    ...(proxyProfileId ? { proxyProfileId } : {}),
+    ...(proxy ? { proxy } : {}),
+    ...(proxyPassword ? { proxyPassword } : {}),
     ...(provider === 's3'
       ? {
           forcePathStyle: input.forcePathStyle !== false,

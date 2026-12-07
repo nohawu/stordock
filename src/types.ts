@@ -1,8 +1,35 @@
 export type ConnectionColor = 'default' | 'red' | 'amber' | 'green' | 'blue' | 'purple';
+export type ConnectionProxyMode = 'inherit' | 'direct' | 'system' | 'custom';
+export type ProxyProfileType = 'http' | 'https' | 'socks5';
+export type ProxyProfile = {
+  id: string;
+  name: string;
+  type: ProxyProfileType;
+  host: string;
+  port: number;
+  username?: string;
+  hasPassword?: boolean;
+};
+export type ConnectionProxy = {
+  mode: ConnectionProxyMode;
+  proxyUrl?: string;
+  username?: string;
+  hasPassword?: boolean;
+};
+export type ConnectionProxyInput = {
+  mode: ConnectionProxyMode;
+  proxyUrl?: string;
+  username?: string;
+  password?: string;
+  clearPassword?: boolean;
+  keepPassword?: boolean;
+};
 export type Connection = {
   color?: ConnectionColor;
   customDomain?: string;
   bucketDomains?: Record<string, string>;
+  proxyProfileId?: string;
+  proxy?: ConnectionProxy;
   id: string;
   name: string;
   provider: 'aliyun' | 's3';
@@ -16,7 +43,7 @@ export type Connection = {
   temporary?: boolean;
   credentialRefreshUrl?: string;
 };
-export type ConnectionInput = Omit<Connection, 'id'> & {
+export type ConnectionInput = Omit<Connection, 'id' | 'proxy'> & {
   id?: string;
   accessKeySecret: string;
   stsToken?: string;
@@ -24,6 +51,7 @@ export type ConnectionInput = Omit<Connection, 'id'> & {
   keepCredentials?: boolean;
   clearStsToken?: boolean;
   credentialRefreshToken?: string;
+  proxy?: ConnectionProxyInput;
 };
 export type Bucket = { name: string; region: string; createdAt?: string };
 export type MultipartUploadItem = {
@@ -188,7 +216,6 @@ declare global {
     ossDesk?: StorageBridge & {
       platform: string;
       writeClipboardText?(value: string): Promise<void>;
-      saveDemoDownload?(bucket: string, key: string, content: ArrayBuffer): Promise<void>;
       filePath(file: File): string;
       setAppearance?(theme: 'light' | 'dark' | 'system'): Promise<void>;
     };

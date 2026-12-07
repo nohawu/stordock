@@ -20,6 +20,19 @@ export default defineConfig({
       },
     },
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/'))
+            return 'react-vendor';
+          if (id.includes('node_modules/lucide-react/')) return 'icons';
+          if (id.includes('node_modules/@tanstack/react-virtual/')) return 'virtual';
+          if (id.includes('node_modules/pdfjs-dist/')) return 'pdf';
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

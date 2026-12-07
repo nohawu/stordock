@@ -2,8 +2,30 @@ const { randomUUID } = require('node:crypto');
 
 const { validateConnection, validateBucket } = require('./connection.cjs');
 function publicConnection(connection) {
-  const { accessKeySecret, stsToken, credentialRefreshToken, remember, ...metadata } = connection;
-  return { ...metadata, hasSecret: true, temporary: !remember };
+  const {
+    accessKeySecret,
+    stsToken,
+    credentialRefreshToken,
+    proxyPassword,
+    remember,
+    proxy,
+    ...metadata
+  } = connection;
+  return {
+    ...metadata,
+    ...(proxy && proxy.mode !== 'inherit'
+      ? {
+          proxy: {
+            mode: proxy.mode,
+            ...(proxy.proxyUrl ? { proxyUrl: proxy.proxyUrl } : {}),
+            ...(proxy.username ? { username: proxy.username } : {}),
+            ...(proxy.mode === 'custom' ? { hasPassword: !!proxyPassword } : {}),
+          },
+        }
+      : {}),
+    hasSecret: true,
+    temporary: !remember,
+  };
 }
 function validateFolder(name) {
   if (

@@ -1,4 +1,11 @@
 import { validFilters, type ObjectFilters } from './filters';
+import type { StorageObject } from '../types';
+export const objectDragType = 'application/x-stordock-objects';
+export type ObjectDragSource = {
+  connectionId: string;
+  bucket: string;
+  objects: StorageObject[];
+};
 export type WorkspaceTab = {
   id: string;
   connectionId: string;
@@ -44,17 +51,21 @@ export function tabLabel(tab: WorkspaceTab) {
   const leaf = tab.prefix.split('/').filter(Boolean).at(-1);
   return leaf ? `${tab.bucket} / ${leaf}` : tab.bucket;
 }
-export function readWorkspace(fallback: WorkspaceTab): {
+const defaultSort: WorkspaceTab['sort'] = { field: 'name', ascending: true };
+export function readWorkspace(fallback?: WorkspaceTab): {
   tabs: WorkspaceTab[];
   activeId: string;
   bookmarks: Bookmark[];
   rightId: string;
   split: boolean;
 } {
+  const empty = fallback
+    ? { tabs: [fallback], activeId: fallback.id, bookmarks: [], rightId: '', split: false }
+    : { tabs: [], activeId: '', bookmarks: [], rightId: '', split: false };
   try {
     const v2 = localStorage.getItem('stordock-workspace-v2');
     const raw = v2 || localStorage.getItem('stordock-workspace-v1');
-    if (!raw || raw.length > 262144) throw new Error();
+    if (!raw || raw.length > 262144) return empty;
     const saved = JSON.parse(raw);
     const tabs: WorkspaceTab[] = (Array.isArray(saved.tabs) ? saved.tabs : [])
       .slice(0, 30)
@@ -62,13 +73,13 @@ export function readWorkspace(fallback: WorkspaceTab): {
         (item: WorkspaceTab) =>
           item &&
           text(item.connectionId, 100) &&
+          item.connectionId !== 'demo-studio' &&
           text(item.bucket, 63) &&
           text(item.region, 100) &&
           text(item.prefix) &&
           (!item.prefix || item.prefix.endsWith('/')),
       )
       .map((item: WorkspaceTab) => ({
-        ...fallback,
         id: v2 && text(item.id, 100) && /^[\da-f-]{36}$/i.test(item.id) ? item.id : newTabId(),
         connectionId: item.connectionId,
         bucket: item.bucket,
@@ -87,7 +98,7 @@ export function readWorkspace(fallback: WorkspaceTab): {
         sort:
           item.sort && ['name', 'size', 'lastModified'].includes(item.sort.field)
             ? { field: item.sort.field, ascending: item.sort.ascending !== false }
-            : fallback.sort,
+            : (fallback?.sort ?? defaultSort),
         history: [item.prefix],
         position: 0,
         selection: [],
@@ -101,6 +112,7 @@ export function readWorkspace(fallback: WorkspaceTab): {
         (item: Bookmark) =>
           item &&
           text(item.connectionId, 100) &&
+          item.connectionId !== 'demo-studio' &&
           text(item.bucket, 63) &&
           text(item.region, 100) &&
           text(item.prefix) &&
@@ -108,19 +120,20 @@ export function readWorkspace(fallback: WorkspaceTab): {
           text(item.name, 200),
       );
     return {
-      tabs: unique.length ? unique : [fallback],
+      tabs: unique.length ? unique : fallback ? [fallback] : [],
       activeId:
         unique.find((tab) =>
           v2 ? tab.id === saved.activeId : `${tab.connectionId}/${tab.bucket}` === saved.activeId,
         )?.id ||
         unique[0]?.id ||
-        fallback.id,
+        fallback?.id ||
+        '',
       bookmarks,
       rightId: unique.find((tab) => tab.id === saved.rightId)?.id || '',
       split: saved.split === true && unique.some((tab) => tab.id === saved.rightId),
     };
   } catch {
-    return { tabs: [fallback], activeId: fallback.id, bookmarks: [], rightId: '', split: false };
+    return empty;
   }
 }
 export function saveWorkspace(

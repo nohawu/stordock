@@ -6,7 +6,6 @@ import { storage } from '../lib/storage';
 import { copyText } from '../lib/clipboard';
 import { objectAddress, markdownLink, htmlImage } from '../lib/addresses';
 import { dateLabel, formatBytes, storageClassLabel, objectType } from '../lib/objects';
-import { DEMO_ID } from '../lib/demo';
 
 function CopyableInfo({
   label,
@@ -151,7 +150,6 @@ export function ObjectDetails({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
-  const isDemo = connection?.id === DEMO_ID;
   useEffect(() => {
     if (!active || !connection || object.kind === 'folder') return;
     let alive = true;
@@ -174,7 +172,7 @@ export function ObjectDetails({
     };
   }, [active, connection?.id, bucket, object.key, object.etag, object.lastModified, revision]);
   let address: ReturnType<typeof objectAddress> | undefined;
-  if (connection && !isDemo) {
+  if (connection) {
     try {
       address = objectAddress(
         {
@@ -242,8 +240,7 @@ export function ObjectDetails({
               <div>
                 <dt>{i18nText('连接')}</dt>
                 <dd>
-                  {connection.name} ·{' '}
-                  {isDemo ? i18nText('演示') : connection.provider === 's3' ? 'S3' : 'OSS'}
+                  {connection.name} · {connection.provider === 's3' ? 'S3' : 'OSS'}
                 </dd>
               </div>
             )}
@@ -261,9 +258,6 @@ export function ObjectDetails({
       )}
       {address && !active && object.kind === 'folder' && (
         <CopyableInfo label={uriLabel} value={address.uri} onCopyError={onCopyError} />
-      )}
-      {isDemo && active && (
-        <p className="selection-note">{i18nText('本地演示空间，不提供真实 HTTP 访问地址。')}</p>
       )}
       {object.kind === 'folder' && (
         <p className="selection-note">{i18nText('双击文件夹或按 Enter 进入。')}</p>

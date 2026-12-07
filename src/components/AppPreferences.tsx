@@ -5,6 +5,7 @@ import { setLocale, useLocale, type Locale } from '../i18n';
 export function AppPreferences() {
   const locale = useLocale(),
     [enabled, setEnabled] = useState(true),
+    [minimizeToTray, setMinimizeToTray] = useState(false),
     [supported, setSupported] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -15,10 +16,12 @@ export function AppPreferences() {
       .feature<{
         notifications: boolean;
         notificationsSupported: boolean;
+        minimizeToTray?: boolean;
       }>('settings:preferences')
       .then((value) => {
         if (alive) {
           setEnabled(value.notifications);
+          setMinimizeToTray(value.minimizeToTray === true);
           setSupported(value.notificationsSupported);
         }
       })
@@ -29,7 +32,11 @@ export function AppPreferences() {
       alive = false;
     };
   }, []);
-  async function change(input: { locale?: Locale; notifications?: boolean }) {
+  async function change(input: {
+    locale?: Locale;
+    notifications?: boolean;
+    minimizeToTray?: boolean;
+  }) {
     setBusy(true);
     setError('');
     try {
@@ -40,6 +47,7 @@ export function AppPreferences() {
         });
       if (input.locale) setLocale(input.locale);
       if (input.notifications !== undefined) setEnabled(input.notifications);
+      if (input.minimizeToTray !== undefined) setMinimizeToTray(input.minimizeToTray);
     } catch (error) {
       setError(error instanceof Error ? error.message : '偏好设置保存失败');
     } finally {
@@ -87,6 +95,28 @@ export function AppPreferences() {
           <span />
         </button>
       </div>
+      {window.ossDesk && (
+        <div className="settings-row">
+          <div>
+            <strong>{i18nText('关闭窗口时最小化到托盘')}</strong>
+            <small>{i18nText('保持后台传输并在系统托盘驻留，右键托盘图标可退出')}</small>
+          </div>
+          <button
+            className={`toggle ${minimizeToTray ? 'on' : ''}`}
+            role="switch"
+            aria-label={i18nText('关闭窗口时最小化到托盘')}
+            aria-checked={minimizeToTray}
+            disabled={busy}
+            onClick={() =>
+              void change({
+                minimizeToTray: !minimizeToTray,
+              })
+            }
+          >
+            <span />
+          </button>
+        </div>
+      )}
       {error && (
         <p className="inline-error" role="alert">
           {i18nText(error)}

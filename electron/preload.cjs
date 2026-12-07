@@ -43,8 +43,6 @@ contextBridge.exposeInMainWorld('ossDesk', {
       defaults,
     ),
   download: (id, bucket, objects) => ipcRenderer.invoke('storage:download', id, bucket, objects),
-  saveDemoDownload: (bucket, key, content) =>
-    ipcRenderer.invoke('files:save-demo-download', bucket, key, content),
   prepareOperation: (id, bucket, objects, operation, target) =>
     ipcRenderer.invoke('storage:prepare-operation', id, bucket, objects, operation, target),
   executeOperation: (planId) => ipcRenderer.invoke('storage:execute-operation', planId),

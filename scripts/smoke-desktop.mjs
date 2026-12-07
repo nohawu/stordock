@@ -24,20 +24,8 @@ try {
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await expect(
-    page.getByRole('button', { name: 'cover-landscape.svg', exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: '连接你的云端空间' })).toBeVisible();
   assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
-  await page.getByRole('button', { name: '下载 README.md', exact: true }).click();
-  await page.getByRole('button', { name: '查看传输任务', exact: true }).click();
-  const demoReveal = page.getByRole('button', { name: '打开保存目录 README.md', exact: true });
-  await expect(demoReveal).toBeVisible();
-  await expect(demoReveal.locator('svg')).toHaveCount(1);
-  await demoReveal.click();
-  await expect
-    .poll(async () => fs.readFile(path.join(data, 'revealed-paths.jsonl'), 'utf8').catch(() => ''))
-    .toContain(JSON.stringify(path.join(data, 'download-result.txt')));
-  await page.getByRole('button', { name: '文件浏览', exact: true }).click();
   await page.getByRole('button', { name: '切换深色主题', exact: true }).click();
   await expect.poll(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('dark');
   await page.getByRole('button', { name: '切换浅色主题', exact: true }).click();
@@ -209,7 +197,7 @@ try {
     .toBe(fixture);
   // S3 exercises the actual SDK and local HTTP service through the native IPC path.
   await page.getByRole('button', { name: '新建存储连接', exact: true }).click();
-  await page.getByRole('button', { name: 'S3 兼容', exact: true }).click();
+  await page.getByRole('button', { name: '自定义', exact: true }).click();
   await page.getByRole('textbox', { name: '连接名称', exact: true }).fill('S3 集成测试');
   await page.getByRole('textbox', { name: 'Endpoint', exact: true }).fill(s3.endpoint);
   await page.getByRole('textbox', { name: 'Bucket', exact: false }).fill(s3.bucket);
@@ -429,11 +417,6 @@ try {
   const restored = await app.firstWindow();
   restored.setDefaultTimeout(15000);
   const restoredTasks = await restored.evaluate(() => window.ossDesk.listTransfers());
-  assert.ok(
-    restoredTasks.some(
-      (task) => task.name === 'README.md' && task.direction === 'download' && task.localPath,
-    ),
-  );
   assert.ok(
     restoredTasks.some(
       (task) => task.id === downloadTask.id && task.localPath === downloadTask.localPath,

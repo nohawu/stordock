@@ -1,12 +1,12 @@
 import { t as i18nText } from '../i18n/index';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
-  Box,
   Check,
   CheckCircle2,
   CircleHelp,
   Cloud,
+  Globe,
   KeyRound,
   Loader2,
   LockKeyhole,
@@ -14,23 +14,34 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Modal } from './Modal';
+import { ProviderIcon, detectConnectionBrand, type ProviderBrand } from './ProviderIcon';
 import { storage } from '../lib/storage';
-import type { Connection, ConnectionInput } from '../types';
+import type { Connection, ConnectionInput, ProxyProfile } from '../types';
 import { KeyValueEditor } from './KeyValueEditor';
 import { parseKeyValues } from '../lib/keyValues';
 import { s3Presets, presetEndpoint } from '../lib/presets';
 export function ConnectionDialog({
   onClose,
   onSaved,
+  onManageProxyProfiles,
   connection,
   draft,
 }: {
   onClose(): void;
   onSaved(connection: Connection): void;
+  onManageProxyProfiles?(): void;
   connection?: Connection;
   draft?: Partial<ConnectionInput>;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
+  const [proxyProfiles, setProxyProfiles] = useState<ProxyProfile[]>([]);
+  const [proxyChoice, setProxyChoice] = useState<string>(() => {
+    if (draft?.proxyProfileId) return `profile:${draft.proxyProfileId}`;
+    if (connection?.proxyProfileId) return `profile:${connection.proxyProfileId}`;
+    if (connection?.proxy?.mode === 'direct') return 'direct';
+    if (connection && !connection.proxyProfileId && !connection.proxy) return 'inherit';
+    return 'direct';
+  });
   const [form, setForm] = useState<ConnectionInput>({
     name: '',
     provider: 'aliyun',
@@ -52,14 +63,35 @@ export function ConnectionDialog({
         }
       : {}),
   });
+  useEffect(() => {
+    if (!window.ossDesk) return;
+    let alive = true;
+    void storage
+      .feature<{ profiles: ProxyProfile[] }>('settings:proxy-profiles')
+      .then((res) => {
+        if (alive) setProxyProfiles(res.profiles || []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [busy, setBusy] = useState<'test' | 'save' | null>(null);
   const [result, setResult] = useState<{
     error?: string;
     success?: string;
   }>({});
   const [advanced, setAdvanced] = useState(false);
-  const [presetId, setPresetId] = useState(''),
-    [presetAccount, setPresetAccount] = useState('');
+  const initialBrand = connection
+    ? detectConnectionBrand(connection)
+    : draft?.provider === 's3'
+      ? detectConnectionBrand({ provider: 's3', endpoint: draft.endpoint || '' })
+      : 'aliyun';
+  const [category, setCategory] = useState<'vendor' | 'custom'>(
+    initialBrand === 's3' ? 'custom' : 'vendor',
+  );
+  const [presetId, setPresetId] = useState<string>(initialBrand === 's3' ? '' : initialBrand);
+  const [presetAccount, setPresetAccount] = useState('');
   const [domainText, setDomainText] = useState(
     JSON.stringify(connection?.bucketDomains || draft?.bucketDomains || {}),
   );
@@ -72,20 +104,59 @@ export function ConnectionDialog({
     }));
     setResult({});
   }
-  function chooseProvider(provider: Connection['provider']) {
-    if (provider === form.provider) return;
-    setForm((f) => ({
-      ...f,
-      provider,
-      region: provider === 's3' ? 'us-east-1' : 'cn-hangzhou',
-      endpoint: '',
-      forcePathStyle: true,
+  function chooseCategory(next: 'vendor' | 'custom') {
+    if (next === category) return;
+    setCategory(next);
+    setResult({});
+    setPresetAccount('');
+    if (next === 'custom') {
+      setPresetId('');
+      setForm((f) => ({
+        ...f,
+        provider: 's3',
+        region: f.provider === 's3' && f.region ? f.region : 'us-east-1',
+        endpoint: f.provider === 's3' ? f.endpoint : '',
+        forcePathStyle: true,
+        allowInsecure: false,
+      }));
+    } else {
+      setPresetId('aliyun');
+      setForm((f) => ({
+        ...f,
+        provider: 'aliyun',
+        region: 'cn-hangzhou',
+        endpoint: '',
+        forcePathStyle: true,
+        allowInsecure: false,
+      }));
+    }
+  }
+  function chooseVendor(id: 'aliyun' | (typeof s3Presets)[number]['id']) {
+    setCategory('vendor');
+    setPresetId(id);
+    setPresetAccount('');
+    setResult({});
+    if (id === 'aliyun') {
+      setForm((previous) => ({
+        ...previous,
+        provider: 'aliyun',
+        region: previous.provider === 'aliyun' && previous.region ? previous.region : 'cn-hangzhou',
+        endpoint: previous.provider === 'aliyun' ? previous.endpoint : '',
+        forcePathStyle: true,
+        allowInsecure: false,
+      }));
+      return;
+    }
+    const preset = s3Presets.find((item) => item.id === id);
+    if (!preset) return;
+    setForm((previous) => ({
+      ...previous,
+      provider: 's3',
+      region: preset.region,
+      endpoint: presetEndpoint(preset, preset.region),
+      forcePathStyle: preset.path,
       allowInsecure: false,
     }));
-    setResult({});
-    setAdvanced(false);
-    setPresetId('');
-    setPresetAccount('');
   }
   async function execute(action: 'test' | 'save', event?: FormEvent) {
     event?.preventDefault();
@@ -99,9 +170,16 @@ export function ConnectionDialog({
     setBusy(action);
     setResult({});
     try {
-      const input = {
+      const isProfile = proxyChoice.startsWith('profile:');
+      const input: ConnectionInput = {
         ...form,
         bucketDomains: parseKeyValues(domainText, 'domains'),
+        proxyProfileId: isProfile ? proxyChoice.slice('profile:'.length) : '',
+        proxy: isProfile
+          ? { mode: 'inherit' }
+          : proxyChoice === 'inherit'
+            ? { mode: 'inherit' }
+            : { mode: 'direct' },
       };
       if (action === 'test') {
         const response = await storage.testConnection(input);
@@ -136,46 +214,71 @@ export function ConnectionDialog({
           <button
             type="button"
             className="provider-option provider-tile"
-            aria-label={i18nText('阿里云 OSS')}
-            aria-pressed={!isS3}
+            aria-label={i18nText('云厂商')}
+            aria-pressed={category === 'vendor'}
             disabled={!!busy}
-            onClick={() => chooseProvider('aliyun')}
+            onClick={() => chooseCategory('vendor')}
           >
             <span className="aliyun-logo">
-              <Cloud size={22} />
+              <Cloud size={21} />
             </span>
             <span>
-              <strong>{i18nText('阿里云 OSS')}</strong>
-              <small>Alibaba Cloud</small>
+              <strong>{i18nText('云厂商')}</strong>
+              <small>{i18nText('主流公有云与常见对象存储')}</small>
             </span>
-            <span className="provider-check">{!isS3 && <Check size={12} />}</span>
+            <span className="provider-check">{category === 'vendor' && <Check size={12} />}</span>
           </button>
           <button
             type="button"
             className="provider-option provider-tile"
-            aria-label={i18nText('S3 兼容')}
-            aria-pressed={isS3}
+            aria-label={i18nText('自定义')}
+            aria-pressed={category === 'custom'}
             disabled={!!busy}
-            onClick={() => chooseProvider('s3')}
+            onClick={() => chooseCategory('custom')}
           >
             <span className="s3-logo">
-              <Box size={22} />
+              <ProviderIcon brand="s3" size={22} />
             </span>
             <span>
-              <strong>{i18nText('S3 兼容')}</strong>
-              <small>{i18nText('自定义 S3 API 服务')}</small>
+              <strong>{i18nText('自定义')}</strong>
+              <small>{i18nText('任意自定义 S3 兼容服务')}</small>
             </span>
-            <span className="provider-check">{isS3 && <Check size={12} />}</span>
+            <span className="provider-check">{category === 'custom' && <Check size={12} />}</span>
           </button>
         </div>
+        {category === 'vendor' && (
+          <div className="preset-grid" role="group" aria-label={i18nText('云厂商预设')}>
+            <button
+              type="button"
+              className={`preset-card ${presetId === 'aliyun' ? 'is-active' : ''}`}
+              disabled={!!busy}
+              onClick={() => chooseVendor('aliyun')}
+            >
+              <span className="preset-logo brand-bg-aliyun">
+                <ProviderIcon brand="aliyun" size={17} />
+              </span>
+              <span className="preset-label">{i18nText('阿里云 OSS')}</span>
+            </button>
+            {s3Presets.map((preset) => (
+              <button
+                type="button"
+                key={preset.id}
+                disabled={!!busy}
+                className={`preset-card ${presetId === preset.id ? 'is-active' : ''}`}
+                onClick={() => chooseVendor(preset.id)}
+              >
+                <span className={`preset-logo brand-bg-${preset.id}`}>
+                  <ProviderIcon brand={preset.id as ProviderBrand} size={17} />
+                </span>
+                <span className="preset-label">{i18nText(preset.name)}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {!window.ossDesk && (
           <div className="form-notice">
             <CircleHelp size={16} />
-            <span>
-              {i18nText(
-                '当前为浏览器演示。连接真实存储服务，请在桌面客户端中打开（npm run desktop）。',
-              )}
-            </span>
+            <span>{i18nText('请使用 StorDock 桌面客户端连接真实对象存储服务。')}</span>
           </div>
         )}
         <fieldset disabled={!!busy}>
@@ -192,29 +295,6 @@ export function ConnectionDialog({
           </label>
           {isS3 && (
             <>
-              <div className="preset-chips" role="group" aria-label={i18nText('S3 服务商预设')}>
-                {s3Presets.map((preset) => (
-                  <button
-                    type="button"
-                    key={preset.id}
-                    className={`button mini ${presetId === preset.id ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setPresetId(preset.id);
-                      setPresetAccount('');
-                      setForm((previous) => ({
-                        ...previous,
-                        region: preset.region,
-                        endpoint: presetEndpoint(preset, preset.region),
-                        forcePathStyle: preset.path,
-                        allowInsecure: false,
-                      }));
-                      setResult({});
-                    }}
-                  >
-                    {i18nText(preset.name)}
-                  </button>
-                ))}
-              </div>
               {presetId === 'r2' && (
                 <label className="field">
                   R2 Account ID
@@ -505,6 +585,44 @@ export function ConnectionDialog({
                   {i18nText('清除已保存的 Token')}
                 </label>
               )}
+              <div className="advanced-section-title">{i18nText('网络代理')}</div>
+              <label className="field">
+                <span>
+                  <Globe size={13} /> {i18nText('代理档案')}
+                </span>
+                <select
+                  aria-label={i18nText('连接代理模式')}
+                  value={proxyChoice}
+                  onChange={(event) => {
+                    setProxyChoice(event.target.value);
+                    setResult({});
+                  }}
+                >
+                  <option value="direct">{i18nText('不使用代理（默认直连）')}</option>
+                  {proxyProfiles.map((profile) => (
+                    <option key={profile.id} value={`profile:${profile.id}`}>
+                      [{profile.type.toUpperCase()}] {profile.name} ({profile.host}:{profile.port})
+                    </option>
+                  ))}
+                  {proxyChoice === 'inherit' && (
+                    <option value="inherit">{i18nText('跟随全局默认网络')}</option>
+                  )}
+                </select>
+                <div className="proxy-select-help">
+                  <small className="field-help">
+                    {proxyProfiles.length > 0
+                      ? i18nText('修改代理档案后，所有引用该档案的连接将自动生效。')
+                      : i18nText(
+                          '默认直连。如需走代理，可先在「设置 → 网络设置」中创建可复用的代理档案。',
+                        )}
+                  </small>
+                  {onManageProxyProfiles && window.ossDesk && (
+                    <button type="button" className="link-button" onClick={onManageProxyProfiles}>
+                      {i18nText('管理代理档案…')}
+                    </button>
+                  )}
+                </div>
+              </label>
             </div>
           )}
           <label className="remember-field">

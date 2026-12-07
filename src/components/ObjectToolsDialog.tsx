@@ -135,7 +135,7 @@ export function ObjectToolsDialog({
           ['tags', '标签'],
           ['versions', '历史版本'],
           ['archive', '归档解冻'],
-          ...(connection.id !== 'demo-studio' ? [['permissions', '权限']] : []),
+          ['permissions', '权限'],
         ].map(([value, label]) => (
           <button
             key={value}

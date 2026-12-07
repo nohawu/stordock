@@ -11,14 +11,19 @@ const {
   clipboard,
   safeStorage,
   Notification,
+  Tray,
+  Menu,
+  nativeImage,
+  screen,
 } = require('electron');
 const path = require('node:path');
+const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { ConnectionVault } = require('./vault.cjs');
 const { validateConnection, validateBucket, safeFilename, ensureKey } = require('./core.cjs');
-const { friendlyError } = require('./oss.cjs');
-const { providerFor } = require('./providers.cjs');
+const { friendlyError } = require('./errors.cjs');
+const { providerFor, clearClientCaches } = require('./providers.cjs');
 const { taskManager } = require('./tasks.cjs');
 const { collectUploads, downloadEntries } = require('./files.cjs');
 const { expandObjects } = require('./operations.cjs');
@@ -28,9 +33,10 @@ const { setupFeatures } = require('./features.cjs');
 const { setupUpdates } = require('./updates.cjs');
 const { ClipboardUploads } = require('./clipboard-uploads.cjs');
 const { MediaBridge } = require('./media.cjs');
-const { NetworkSettings } = require('./network.cjs');
+const { NetworkSettings, prepareAgents } = require('./network.cjs');
 const { SyncProfiles } = require('./sync-profiles.cjs');
 const { BatchNotifications } = require('./notifications.cjs');
+const { loadWindowState, attachWindowState } = require('./window-state.cjs');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'ossdesk', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -50,7 +56,25 @@ if (!app.isPackaged && process.env.OSS_DESK_TEST_DATA)
 const profileDirectory = app.commandLine.getSwitchValue('user-data-dir');
 if (profileDirectory && path.isAbsolute(profileDirectory))
   app.setPath('userData', profileDirectory);
+const isSmoke = process.env.OSS_DESK_SMOKE === '1';
+if (!isSmoke && !profileDirectory) {
+  const locked = app.requestSingleInstanceLock();
+  if (!locked) {
+    app.quit();
+    process.exit(0);
+  }
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 let mainWindow;
+let tray = null;
+let lastTrayActiveCount = -1;
+let allowWindowClose = false;
 let vault;
 let refresh;
 let network, notifications, syncProfiles;
@@ -107,8 +131,98 @@ async function connectionFor(id, bucket) {
   validateBucket(bucket, connection.provider || 'aliyun');
   if (connection.bucket && connection.bucket !== bucket)
     throw new Error('此连接仅允许访问配置的 Bucket');
+  await prepareAgents(connection);
   providerFor(connection).resolveConnection = connectionFor;
   return { ...connection, region: bucketRegions.get(id + '/' + bucket) || connection.region };
+}
+function countActiveTransfers() {
+  let count = 0;
+  for (const record of taskManager.records.values()) {
+    if (['queued', 'running', 'cancelling'].includes(record.metadata.status)) count++;
+  }
+  return count;
+}
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+function updateTrayTooltip(force = false) {
+  if (!tray || tray.isDestroyed()) return;
+  const activeCount = countActiveTransfers();
+  if (!force && activeCount === lastTrayActiveCount) return;
+  lastTrayActiveCount = activeCount;
+  const en = notifications?.value?.locale === 'en-US';
+  tray.setToolTip(
+    activeCount > 0
+      ? en
+        ? `StorDock · ${activeCount} transfer(s) active`
+        : `StorDock · ${activeCount} 个任务传输中`
+      : 'StorDock',
+  );
+}
+function loadTrayIcon() {
+  const pngPath = path.join(__dirname, '../build/icon.png');
+  try {
+    const img = nativeImage.createFromBuffer(fs.readFileSync(pngPath));
+    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  } catch {
+    /* Fall back to path loader below. */
+  }
+  return nativeImage.createFromPath(pngPath).resize({ width: 16, height: 16 });
+}
+function ensureTray() {
+  if (tray && !tray.isDestroyed()) {
+    updateTrayTooltip(true);
+    return tray;
+  }
+  tray = new Tray(loadTrayIcon());
+  const en = notifications?.value?.locale === 'en-US';
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: en ? 'Show StorDock' : '显示 StorDock', click: showMainWindow },
+      { type: 'separator' },
+      {
+        label: en ? 'Quit StorDock' : '退出 StorDock',
+        click: () => {
+          allowWindowClose = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
+  tray.on('click', () => {
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      mainWindow.isFocused()
+    ) {
+      mainWindow.minimize();
+    } else {
+      showMainWindow();
+    }
+  });
+  tray.on('double-click', showMainWindow);
+  updateTrayTooltip(true);
+  return tray;
+}
+const pendingTransferEmits = new Map();
+const lastTransferEmitAt = new Map();
+let transferFlushTimer = null;
+function sendTransferIpc(transfer) {
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.webContents.send('transfer:progress', transfer);
+}
+function flushPendingTransfers() {
+  transferFlushTimer = null;
+  const now = Date.now();
+  for (const [id, payload] of pendingTransferEmits) {
+    lastTransferEmitAt.set(id, now);
+    sendTransferIpc(payload);
+  }
+  pendingTransferEmits.clear();
 }
 function emit(transfer) {
   if (['completed', 'cancelled', 'skipped'].includes(transfer.status)) {
@@ -120,8 +234,23 @@ function emit(transfer) {
     }
     if (source) void clipboardUploads.remove(source).catch(() => {});
   }
-  if (mainWindow && !mainWindow.isDestroyed())
-    mainWindow.webContents.send('transfer:progress', transfer);
+  if (tray && !tray.isDestroyed()) updateTrayTooltip();
+  const isProgressTick =
+    transfer.status === 'running' &&
+    transfer.progress > 0 &&
+    transfer.progress < 100 &&
+    !transfer.error;
+  const now = Date.now();
+  const last = lastTransferEmitAt.get(transfer.id) || 0;
+  if (!isProgressTick || now - last >= 100) {
+    pendingTransferEmits.delete(transfer.id);
+    if (!isProgressTick) lastTransferEmitAt.delete(transfer.id);
+    else lastTransferEmitAt.set(transfer.id, now);
+    sendTransferIpc(transfer);
+  } else {
+    pendingTransferEmits.set(transfer.id, transfer);
+    if (!transferFlushTimer) transferFlushTimer = setTimeout(flushPendingTransfers, 100);
+  }
 }
 function setupHandlers() {
   handle('clipboard:write', async (value) => {
@@ -135,8 +264,29 @@ function setupHandlers() {
       const sameIdentity =
         (input.provider || 'aliyun') === (previous.provider || 'aliyun') &&
         input.accessKeyId === previous.accessKeyId;
+      const prevProxy = previous.proxy;
+      const nextProxy = input.proxy;
+      const sameProxyTarget =
+        nextProxy?.mode === 'custom' &&
+        prevProxy?.mode === 'custom' &&
+        (nextProxy.proxyUrl || '') === (prevProxy.proxyUrl || '') &&
+        (nextProxy.username || '') === (prevProxy.username || '');
+      const mergedProxy =
+        nextProxy?.mode === 'custom'
+          ? {
+              ...nextProxy,
+              password: nextProxy.clearPassword
+                ? ''
+                : nextProxy.password !== undefined && nextProxy.password !== ''
+                  ? nextProxy.password
+                  : nextProxy.keepPassword && sameProxyTarget
+                    ? previous.proxyPassword || ''
+                    : '',
+            }
+          : nextProxy;
       input = {
         ...input,
+        ...(mergedProxy !== undefined ? { proxy: mergedProxy } : {}),
         accessKeySecret: input.accessKeySecret || (sameIdentity ? previous.accessKeySecret : ''),
         credentialRefreshToken:
           input.credentialRefreshToken ||
@@ -171,6 +321,7 @@ function setupHandlers() {
   handle('connections:save', (input) =>
     serialize(async () => {
       let connection = await connectionInput(input);
+      await prepareAgents(connection);
       if (connection.credentialRefreshUrl) connection = await refresh.refresh(connection, false);
       await providerFor(connection).buckets(connection);
       for (const [key, value] of operationPlans)
@@ -183,12 +334,19 @@ function setupHandlers() {
   );
   handle('connections:test', async (input) => {
     let connection = await connectionInput(input);
+    await prepareAgents(connection);
     if (connection.credentialRefreshUrl) connection = await refresh.refresh(connection, false);
     return { buckets: await providerFor(connection).buckets(connection) };
   });
-  handle('connections:remove', (id) => serialize(() => vault.remove(id)));
+  handle('connections:remove', (id) =>
+    serialize(async () => {
+      await vault.remove(id);
+      clearClientCaches();
+    }),
+  );
   handle('storage:buckets', async (id) => {
     const connection = await refresh.get(id);
+    await prepareAgents(connection);
     return rememberBuckets(id, await providerFor(connection).buckets(connection));
   });
   handle('storage:list', async (request) => {
@@ -332,39 +490,6 @@ function setupHandlers() {
         );
     }
   });
-  handle('files:save-demo-download', async (bucket, key, content) => {
-    validateBucket(bucket);
-    ensureKey(key, 1024);
-    if (!(content instanceof ArrayBuffer) || content.byteLength > 2 * 1024 * 1024)
-      throw new Error('演示下载内容无效或超过 2 MB');
-    const result = await dialog.showSaveDialog(mainWindow, {
-      title: '保存文件',
-      defaultPath: safeFilename(key),
-    });
-    if (result.canceled || !result.filePath) return;
-    await taskManager.run(
-      {
-        name: safeFilename(key),
-        direction: 'download',
-        size: content.byteLength,
-        bucket,
-        canPause: false,
-      },
-      async (signal, report) => {
-        signal.throwIfAborted();
-        const temporary = path.join(path.dirname(result.filePath), `.ossdesk-${randomUUID()}.part`);
-        try {
-          await fsp.writeFile(temporary, Buffer.from(content), { flag: 'wx', signal });
-          signal.throwIfAborted();
-          await fsp.rename(temporary, result.filePath);
-          report({ localPath: result.filePath });
-        } finally {
-          await fsp.rm(temporary, { force: true });
-        }
-      },
-      emit,
-    );
-  });
   handle('storage:prepare-operation', async (id, bucket, objects, operation, target) => {
     const connection = await connectionFor(id, bucket);
     const plan = await providerFor(connection).prepareOperation(
@@ -421,18 +546,29 @@ function setupHandlers() {
   handle('transfer:clear', () => taskManager.clear());
 }
 async function createWindow() {
+  const savedState = isSmoke
+    ? { width: 1480, height: 940, maximized: false }
+    : loadWindowState(app.getPath('userData'), screen);
+  const dark = nativeTheme.shouldUseDarkColors;
   mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 940,
+    width: savedState.width,
+    height: savedState.height,
+    ...(savedState.x !== undefined && savedState.y !== undefined
+      ? { x: savedState.x, y: savedState.y }
+      : {}),
     minWidth: 960,
     minHeight: 640,
-    show: process.env.OSS_DESK_SMOKE !== '1',
+    show: false,
     title: 'StorDock',
     icon: path.join(__dirname, '../build/icon.png'),
-    backgroundColor: '#ffffff',
+    backgroundColor: dark ? '#131416' : '#ffffff',
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#fafafa', symbolColor: '#525252', height: 43 },
+    titleBarOverlay: {
+      color: dark ? '#19191c' : '#fafafa',
+      symbolColor: dark ? '#d7d7db' : '#525252',
+      height: 43,
+    },
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 14 } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -441,6 +577,53 @@ async function createWindow() {
       sandbox: true,
       webSecurity: true,
     },
+  });
+  if (!isSmoke) {
+    mainWindow.once('ready-to-show', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (savedState.maximized) mainWindow.maximize();
+      mainWindow.show();
+    });
+    attachWindowState(mainWindow, app.getPath('userData'));
+  }
+  mainWindow.on('close', (event) => {
+    if (quitting || allowWindowClose || isSmoke) return;
+    if (notifications?.value?.minimizeToTray) {
+      event.preventDefault();
+      ensureTray();
+      mainWindow.hide();
+      return;
+    }
+    const activeCount = countActiveTransfers();
+    if (activeCount > 0) {
+      event.preventDefault();
+      const en = notifications?.value?.locale === 'en-US';
+      void dialog
+        .showMessageBox(mainWindow, {
+          type: 'question',
+          title: en ? 'Active transfers in progress' : '存在正在进行的传输任务',
+          message: en
+            ? `${activeCount} transfer task(s) are currently running.`
+            : `当前有 ${activeCount} 个传输任务正在进行中。`,
+          detail: en
+            ? 'You can minimize StorDock to the system tray to continue in the background, or pause and quit.'
+            : '可以最小化到系统托盘在后台继续传输，或暂停任务后退出（下次启动可继续断点续传）。',
+          buttons: en
+            ? ['Minimize to tray', 'Pause & Quit', 'Cancel']
+            : ['最小化到托盘继续传输', '暂停任务并退出', '取消'],
+          defaultId: 0,
+          cancelId: 2,
+        })
+        .then(({ response }) => {
+          if (response === 0) {
+            ensureTray();
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+          } else if (response === 1) {
+            allowWindowClose = true;
+            app.quit();
+          }
+        });
+    }
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -451,12 +634,12 @@ async function createWindow() {
 }
 app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('io.stordock.client');
-  network = new NetworkSettings(app.getPath('userData'), safeStorage, (url) =>
+  const userData = app.getPath('userData');
+  network = new NetworkSettings(userData, safeStorage, (url) =>
     session.defaultSession.resolveProxy(url),
   );
-  await network.load().catch(() => network.block());
-  syncProfiles = new SyncProfiles(app.getPath('userData'));
-  notifications = new BatchNotifications(app.getPath('userData'), {
+  syncProfiles = new SyncProfiles(userData);
+  notifications = new BatchNotifications(userData, {
     supported: () => Notification.isSupported(),
     focused: () => !!mainWindow?.isFocused(),
     show: ({ title, body }) => {
@@ -474,9 +657,6 @@ app.whenReady().then(async () => {
       notice.show();
     },
   });
-  await notifications.load().catch(() => {
-    notifications.value.notifications = false;
-  });
   protocol.handle('ossdesk-media', (request) => media.handle(request));
   protocol.handle('ossdesk', (request) => {
     const url = new URL(request.url);
@@ -492,10 +672,10 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) =>
     callback(false),
   );
-  vault = new ConnectionVault(app.getPath('userData'), require('electron').safeStorage);
+  vault = new ConnectionVault(userData, require('electron').safeStorage);
   refresh = new CredentialRefresh(vault);
-  await taskManager.initialize(
-    app.getPath('userData'),
+  const initTasks = taskManager.initialize(
+    userData,
     async (task) => {
       const descriptor = task.descriptor;
       const connection = await connectionFor(task.metadata.connectionId, descriptor.bucket);
@@ -533,6 +713,13 @@ app.whenReady().then(async () => {
     },
     emit,
   );
+  await Promise.all([
+    network.load().catch(() => network.block()),
+    notifications.load().catch(() => {
+      notifications.value.notifications = false;
+    }),
+    initTasks,
+  ]);
   taskManager.cleanup = async (task) => {
     const descriptor = task.descriptor;
     if (!descriptor?.state?.checkpoint && !descriptor?.state?.temporary) {
@@ -576,6 +763,7 @@ app.whenReady().then(async () => {
     syncProfiles,
   });
   await createWindow();
+  if (!isSmoke) ensureTray();
   if (taskManager.recoveryWarning)
     void dialog.showMessageBox(mainWindow, {
       type: 'warning',
@@ -594,10 +782,17 @@ app.on('before-quit', (event) => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy();
+    tray = null;
+  }
   taskManager
     .shutdown()
     .then(() => clipboardUploads.discard([...uploadGrants]))
-    .then(() => network?.close())
+    .then(() => {
+      clearClientCaches();
+      network?.close();
+    })
     .then(
       () => app.quit(),
       () => app.quit(),

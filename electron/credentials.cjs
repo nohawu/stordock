@@ -20,12 +20,14 @@ class CredentialRefresh {
     return request;
   }
   async refresh(connection, cache = true) {
+    const networkMod = require('./network.cjs');
+    await networkMod.prepareAgents(connection);
     const data = await new Promise((resolve, reject) => {
       const request = https.get(
         connection.credentialRefreshUrl,
         {
           timeout: 10000,
-          agent: require('./network.cjs').agents().httpsAgent,
+          agent: networkMod.agents(connection).httpsAgent,
           headers: connection.credentialRefreshToken
             ? { Authorization: `Bearer ${connection.credentialRefreshToken}` }
             : {},

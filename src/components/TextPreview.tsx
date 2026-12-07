@@ -1,7 +1,8 @@
 import { t as i18nText } from '../i18n/index';
-import { useMemo, useState, type ReactNode } from 'react';
-import { Braces, Maximize2, WrapText } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Braces, ChevronDown, ChevronUp, Maximize2, Search, WrapText, X } from 'lucide-react';
 import { safeLink, csvRows } from '../lib/textViews';
+import { tokenizeCode } from '../lib/highlight';
 import { storage } from '../lib/storage';
 import { Modal } from './Modal';
 function inline(text: string): ReactNode[] {
@@ -110,6 +111,10 @@ export function TextPreview({
   const [wrap, setWrap] = useState(true);
   const [formatted, setFormatted] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findIndex, setFindIndex] = useState(0);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const codeContentRef = useRef<HTMLPreElement>(null);
 
   const displayText = useMemo(() => {
     if (!formatted || !isJson) return content;
@@ -119,6 +124,84 @@ export function TextPreview({
       return content;
     }
   }, [content, formatted, isJson]);
+
+  const tokens = useMemo(
+    () => (mode === 'source' ? tokenizeCode(displayText, name) : null),
+    [displayText, name, mode],
+  );
+
+  const matchRanges = useMemo(() => {
+    const needle = findQuery.trim().toLowerCase();
+    if (!expanded || !needle || mode !== 'source') return [];
+    const haystack = displayText.toLowerCase();
+    const ranges: [number, number][] = [];
+    let pos = 0;
+    while (ranges.length < 1000) {
+      const idx = haystack.indexOf(needle, pos);
+      if (idx < 0) break;
+      ranges.push([idx, idx + needle.length]);
+      pos = idx + needle.length;
+    }
+    return ranges;
+  }, [displayText, expanded, findQuery, mode]);
+
+  useEffect(() => {
+    setFindIndex(0);
+  }, [findQuery, expanded]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        findInputRef.current?.focus();
+        findInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!expanded || !matchRanges.length) return;
+    const active = codeContentRef.current?.querySelector('.code-match-active');
+    if (active && 'scrollIntoView' in active) {
+      (active as HTMLElement).scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [expanded, findIndex, matchRanges.length]);
+
+  const highlightedNodes = useMemo(() => {
+    if (!tokens) return displayText;
+    return tokens.map((token, idx) =>
+      token.kind === 'plain' ? (
+        token.text
+      ) : (
+        <span key={idx} className={`tok-${token.kind}`}>
+          {token.text}
+        </span>
+      ),
+    );
+  }, [tokens, displayText]);
+
+  const readerNodes = useMemo(() => {
+    if (!matchRanges.length) return highlightedNodes;
+    const nodes: ReactNode[] = [];
+    let cursor = 0;
+    matchRanges.forEach(([start, end], index) => {
+      if (start > cursor) nodes.push(displayText.slice(cursor, start));
+      nodes.push(
+        <mark
+          key={start}
+          className={index === findIndex ? 'code-match code-match-active' : 'code-match'}
+        >
+          {displayText.slice(start, end)}
+        </mark>,
+      );
+      cursor = end;
+    });
+    if (cursor < displayText.length) nodes.push(displayText.slice(cursor));
+    return nodes;
+  }, [displayText, findIndex, highlightedNodes, matchRanges]);
 
   const table = useMemo(() => {
     if (mode !== 'csv') return undefined;
@@ -193,7 +276,7 @@ export function TextPreview({
         </div>
       </div>
       {mode === 'source' ? (
-        <pre className={`text-preview ${wrap ? '' : 'no-wrap'}`}>{displayText}</pre>
+        <pre className={`text-preview ${wrap ? '' : 'no-wrap'}`}>{highlightedNodes}</pre>
       ) : mode === 'markdown' ? (
         <MarkdownView content={content} />
       ) : table?.error ? (
@@ -226,14 +309,75 @@ export function TextPreview({
           {mode === 'markdown' ? (
             <MarkdownView content={content} />
           ) : (
-            <div className={`code-reader ${wrap ? '' : 'no-wrap'}`}>
-              <div className="code-gutter" aria-hidden="true">
-                {lines.map((_, index) => (
-                  <span key={index}>{index + 1}</span>
-                ))}
+            <>
+              <div className="code-find-bar">
+                <Search size={13} />
+                <input
+                  ref={findInputRef}
+                  value={findQuery}
+                  aria-label={i18nText('在文本中查找')}
+                  placeholder={i18nText('查找内容 (Ctrl/⌘ + F)…')}
+                  onChange={(event) => setFindQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && matchRanges.length) {
+                      event.preventDefault();
+                      setFindIndex((i) =>
+                        event.shiftKey
+                          ? (i - 1 + matchRanges.length) % matchRanges.length
+                          : (i + 1) % matchRanges.length,
+                      );
+                    }
+                  }}
+                />
+                {findQuery.trim() && (
+                  <span className="code-find-count">
+                    {matchRanges.length
+                      ? `${findIndex + 1} / ${matchRanges.length}`
+                      : i18nText('无匹配')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="icon-button mini"
+                  disabled={!matchRanges.length}
+                  aria-label={i18nText('上一处匹配')}
+                  onClick={() =>
+                    setFindIndex((i) => (i - 1 + matchRanges.length) % matchRanges.length)
+                  }
+                >
+                  <ChevronUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button mini"
+                  disabled={!matchRanges.length}
+                  aria-label={i18nText('下一处匹配')}
+                  onClick={() => setFindIndex((i) => (i + 1) % matchRanges.length)}
+                >
+                  <ChevronDown size={13} />
+                </button>
+                {findQuery && (
+                  <button
+                    type="button"
+                    className="icon-button mini"
+                    aria-label={i18nText('清空查找')}
+                    onClick={() => setFindQuery('')}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
               </div>
-              <pre className="code-content">{displayText}</pre>
-            </div>
+              <div className={`code-reader ${wrap ? '' : 'no-wrap'}`}>
+                <div className="code-gutter" aria-hidden="true">
+                  {lines.map((_, index) => (
+                    <span key={index}>{index + 1}</span>
+                  ))}
+                </div>
+                <pre ref={codeContentRef} className="code-content">
+                  {readerNodes}
+                </pre>
+              </div>
+            </>
           )}
           <div className="modal-footer right">
             {onEdit && (

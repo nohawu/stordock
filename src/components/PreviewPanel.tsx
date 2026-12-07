@@ -10,17 +10,19 @@ import {
   X,
   Link,
 } from 'lucide-react';
-import { useEffect, useState, useRef } from 'react';
+import { lazy, Suspense, useEffect, useState, useRef } from 'react';
 import type { Connection, Preview, StorageObject } from '../types';
 import { extension, formatBytes } from '../lib/objects';
 import { ObjectIcon } from './ObjectIcon';
 import { ObjectDetails } from './ObjectDetails';
-import { Lightbox } from './Lightbox';
 import { MediaContent } from './MediaContent';
 import { TextPreview } from './TextPreview';
-import { TextEditor } from './TextEditor';
 import { storage } from '../lib/storage';
 import { FolderStats } from './FolderStats';
+
+const Lightbox = lazy(() => import('./Lightbox').then((m) => ({ default: m.Lightbox })));
+const TextEditor = lazy(() => import('./TextEditor').then((m) => ({ default: m.TextEditor })));
+const ZipPreview = lazy(() => import('./ZipPreview').then((m) => ({ default: m.ZipPreview })));
 export function PreviewPanel({
   object,
   selection,
@@ -330,6 +332,15 @@ export function PreviewPanel({
                     objectKey={object.key}
                     kind={preview.kind as 'pdf' | 'audio' | 'video'}
                   />
+                ) : extension(object.name) === 'zip' && connection ? (
+                  <Suspense fallback={null}>
+                    <ZipPreview
+                      key={`${connection.id}/${bucket}/${object.key}`}
+                      connectionId={connection.id}
+                      bucket={bucket}
+                      objectKey={object.key}
+                    />
+                  </Suspense>
                 ) : (
                   <div className="preview-placeholder">
                     <FileQuestion size={30} strokeWidth={1.3} />
@@ -350,30 +361,32 @@ export function PreviewPanel({
               onCopyError={onCopyError}
             />
           </div>
-          {lightbox && connection && (
-            <Lightbox
-              connectionId={connection.id}
-              bucket={bucket}
-              object={object}
-              images={images}
-              initialContent={preview?.kind === 'image' ? preview.content : undefined}
-              onClose={() => setLightbox(false)}
-            />
-          )}
-          {editor && connection && (
-            <TextEditor
-              connectionId={connection.id}
-              bucket={bucket}
-              objectKey={object.key}
-              etag={preview?.etag || object.etag || ''}
-              content={preview?.content || ''}
-              onClose={() => setEditor(false)}
-              onSaved={() => {
-                onChanged?.();
-                onRetry();
-              }}
-            />
-          )}
+          <Suspense fallback={null}>
+            {lightbox && connection && (
+              <Lightbox
+                connectionId={connection.id}
+                bucket={bucket}
+                object={object}
+                images={images}
+                initialContent={preview?.kind === 'image' ? preview.content : undefined}
+                onClose={() => setLightbox(false)}
+              />
+            )}
+            {editor && connection && (
+              <TextEditor
+                connectionId={connection.id}
+                bucket={bucket}
+                objectKey={object.key}
+                etag={preview?.etag || object.etag || ''}
+                content={preview?.content || ''}
+                onClose={() => setEditor(false)}
+                onSaved={() => {
+                  onChanged?.();
+                  onRetry();
+                }}
+              />
+            )}
+          </Suspense>
           <div className="inspector-footer">
             <div className="inspector-footer-actions">
               <button className="button primary" disabled={downloadBusy} onClick={onDownload}>
@@ -405,11 +418,9 @@ export function PreviewPanel({
             </div>
             <span className="inspector-connection-meta">
               <span className="status-dot" />
-              {connection?.id === 'demo-studio'
-                ? i18nText('本地演示空间')
-                : connection?.endpoint.startsWith('http:')
-                  ? i18nText('HTTP 连接')
-                  : i18nText('TLS 加密连接')}
+              {connection?.endpoint.startsWith('http:')
+                ? i18nText('HTTP 连接')
+                : i18nText('TLS 加密连接')}
             </span>
           </div>
         </>
