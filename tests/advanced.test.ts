@@ -35,12 +35,10 @@ async function fixture(options = {}) {
   return { server, connection, provider: new S3Provider() };
 }
 async function directory() {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stordock-advanced-'));
+  const base = await fs.realpath(os.tmpdir());
+  const dir = await fs.mkdtemp(path.join(base, 'stordock-advanced-'));
   cleanup.push(async () => {
-    if (
-      path.dirname(dir) !== path.resolve(os.tmpdir()) ||
-      !path.basename(dir).startsWith('stordock-advanced-')
-    )
+    if (path.dirname(dir) !== base || !path.basename(dir).startsWith('stordock-advanced-'))
       throw new Error('Invalid cleanup');
     await fs.rm(dir, { recursive: true, force: true });
   });

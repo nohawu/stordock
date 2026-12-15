@@ -26,6 +26,9 @@ function makeSafeStorage() {
     async isAsyncEncryptionAvailable() {
       return true;
     },
+    getSelectedStorageBackend() {
+      return 'gnome_libsecret';
+    },
     async encryptStringAsync(text: string) {
       return Buffer.from(`enc:${text}`, 'utf8');
     },

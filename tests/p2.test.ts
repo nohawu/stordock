@@ -24,12 +24,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 async function directory() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'stordock-p2-'));
+  const base = await fs.realpath(os.tmpdir());
+  const root = await fs.mkdtemp(path.join(base, 'stordock-p2-'));
   cleanup.push(async () => {
-    if (
-      path.dirname(root) !== path.resolve(os.tmpdir()) ||
-      !path.basename(root).startsWith('stordock-p2-')
-    )
+    if (path.dirname(root) !== base || !path.basename(root).startsWith('stordock-p2-'))
       throw new Error('Invalid cleanup');
     await fs.rm(root, { recursive: true, force: true });
   });
@@ -56,6 +54,7 @@ async function fixture() {
 }
 const secure = {
   isAsyncEncryptionAvailable: async () => true,
+  getSelectedStorageBackend: () => 'test',
   encryptStringAsync: async (value: string) => Buffer.from(value).reverse(),
   decryptStringAsync: async (value: Buffer) => ({
     result: Buffer.from(value).reverse().toString(),

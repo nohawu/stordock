@@ -16,3 +16,5 @@ playwright-report/
 *.p12
 *.pem
 *.key
+!tests/fixtures/network-test-cert.pem
+!tests/fixtures/network-test-key.pem
